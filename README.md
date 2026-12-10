@@ -33,7 +33,7 @@ Project setup and repository initialization are in progress.
 
 ## Individual Contributor
 
-Contributor: Manshoo Gulati
-Working Branch: Manshoo
-Project: AeroTwin
-Team: Infotact Team 51
+- **Contributor:** Manshoo Gulati
+- **Working Branch:** Manshoo
+- **Project:** AeroTwin
+- **Team:** Infotact Team 51
