@@ -30,3 +30,9 @@ The project structure, source code, documentation, and implementation details wi
 ## Development Status
 
 Project setup and repository initialization are in progress.
+## Individual Contributor
+
+- Contributor: Souvagini
+- Working Branch: Souvagini
+- Project: AeroTwin
+- Team: Infotact Team 51
