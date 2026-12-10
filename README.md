@@ -30,3 +30,10 @@ The project structure, source code, documentation, and implementation details wi
 ## Development Status
 
 Project setup and repository initialization are in progress.
+
+## Individual Contributor
+
+Contributor: Manshoo Gulati
+Working Branch: Manshoo
+Project: AeroTwin
+Team: Infotact Team 51
