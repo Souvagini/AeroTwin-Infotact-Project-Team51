@@ -31,3 +31,6 @@ env/
 # OS files
 .DS_Store
 Thumbs.db
+
+# PINN model checkpoints
+/scientific_ml/pinn/outputs/best_pinn_model.pth
