@@ -1,0 +1,33 @@
+
+import pandas as pd
+import matplotlib.pyplot as plt
+
+df = pd.read_csv("datasets/sample_coordinates.csv")
+
+x = df["x"]
+y = df["y"]
+z = df["z"]
+
+fig = plt.figure(figsize=(9, 7))
+ax = fig.add_subplot(111, projection="3d")
+
+ax.scatter(
+    x, y, z,
+    marker="o",
+    s=60,
+    label="Spatial Coordinates"
+)
+
+ax.set_xlabel("X Coordinate")
+ax.set_ylabel("Y Coordinate")
+ax.set_zlabel("Z Coordinate")
+
+ax.set_title("AeroTwin - Sample Spatial Coordinates")
+ax.legend()
+
+plt.savefig(
+    "visualizations/sample_coordinates.png",
+    dpi=300
+)
+
+plt.show()
