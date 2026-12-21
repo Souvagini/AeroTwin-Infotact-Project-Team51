@@ -10,9 +10,20 @@ import matplotlib.pyplot as plt
 from scientific_ml.pinn.config import (
     RANDOM_SEED,
     OUTPUT_DIR,
+    BI_G,
+    BI_C,
+    T_C_STAR,
+    T_ROOT_STAR,
+    VOLUMETRIC_HEAT_SOURCE,
 )
 
-from scientific_ml.pinn.model import PINNTemperatureModel
+from scientific_ml.pinn.pretrained_model import (
+    PretrainedPINNTemperatureModel,
+)
+
+from scientific_ml.pinn.supervised_data import (
+    prepare_pinn_observations,
+)
 
 from scientific_ml.pinn.collocation import (
     generate_collocation_points,
@@ -35,6 +46,7 @@ from scientific_ml.pinn.boundary_loss import (
 )
 
 from scientific_ml.pinn.combined_loss import (
+    compute_data_loss,
     compute_combined_loss,
 )
 
@@ -48,20 +60,20 @@ N_INITIAL = 200
 N_BOUNDARY = 200
 
 EPOCHS = 500
-LEARNING_RATE = 0.001
+LEARNING_RATE = 0.0001
 
 LAMBDA_PHYSICS = 1.0
 LAMBDA_INITIAL = 1.0
 LAMBDA_BOUNDARY = 1.0
 
-# Temporary software-testing parameters only.
-# Replace with finalized physical parameters later.
+GRADIENT_CLIP_NORM = 1.0
 
-BI_G = 1.0
-BI_C = 0.5
+SCHEDULER_FACTOR = 0.5
+SCHEDULER_PATIENCE = 30
+SCHEDULER_THRESHOLD = 1e-6
 
-T_C_STAR = 0.2
-T_ROOT_STAR = 0.3
+EARLY_STOPPING_PATIENCE = 100
+EARLY_STOPPING_MIN_DELTA = 1e-6
 
 
 # --------------------------------------------------
@@ -79,7 +91,7 @@ def set_seed(seed=RANDOM_SEED):
 
 
 # --------------------------------------------------
-# DATA PREPARATION
+# PHYSICS DATA PREPARATION
 # --------------------------------------------------
 
 def prepare_training_data(device):
@@ -97,20 +109,34 @@ def prepare_training_data(device):
         device=device,
     )
 
-    # Generate initial-condition points.
+    if len(collocation_coordinates) < N_INITIAL:
+        raise ValueError(
+            "Not enough collocation points for initial conditions."
+        )
+
     initial_coordinates = collocation_coordinates[
         :N_INITIAL
     ].clone()
 
     initial_coordinates[:, 3] = 0.0
 
-    # Generate four boundary datasets.
     boundaries = generate_boundary_points(
         n_points=N_BOUNDARY,
         seed=RANDOM_SEED,
     )
 
-    # Move boundary tensors to selected device.
+    required_boundaries = {
+        "gas",
+        "coolant",
+        "root",
+        "tip",
+    }
+
+    if set(boundaries.keys()) != required_boundaries:
+        raise ValueError(
+            "Boundary generator must return gas, coolant, root and tip."
+        )
+
     for name in boundaries:
 
         coordinates, normals = boundaries[name]
@@ -139,6 +165,88 @@ def prepare_training_data(device):
 
 
 # --------------------------------------------------
+# VALIDATION
+# --------------------------------------------------
+
+def calculate_validation_loss(model, X_val, T_val):
+
+    """
+    Calculate supervised validation MSE.
+
+    Validation observations are not used for
+    backpropagation.
+    """
+
+    model.eval()
+
+    with torch.no_grad():
+
+        predictions = model.predict_temperature(X_val)
+
+        validation_loss = compute_data_loss(
+            predictions,
+            T_val,
+        )
+
+    return validation_loss.item()
+
+
+# --------------------------------------------------
+# CHECKPOINT METADATA
+# --------------------------------------------------
+
+def create_checkpoint_metadata(model, epochs_completed):
+
+    return {
+
+        "epochs_completed": epochs_completed,
+
+        "model_config": {
+            "input_features": 4,
+            "hidden_layers": (64, 64, 64),
+            "output_features": 1,
+            "activation": "tanh",
+            "initialized_from_week1": True,
+        },
+
+        "temperature_scaling": {
+            "T_reference": model.temperature_reference,
+            "T_hot_gas": (
+                model.temperature_reference
+                + model.temperature_scale
+            ),
+        },
+
+        "training_parameters": {
+
+            "epochs": EPOCHS,
+            "learning_rate": LEARNING_RATE,
+
+            "gradient_clip_norm": GRADIENT_CLIP_NORM,
+
+            "scheduler_factor": SCHEDULER_FACTOR,
+            "scheduler_patience": SCHEDULER_PATIENCE,
+            "scheduler_threshold": SCHEDULER_THRESHOLD,
+
+            "early_stopping_patience": EARLY_STOPPING_PATIENCE,
+            "early_stopping_min_delta": EARLY_STOPPING_MIN_DELTA,
+
+            "lambda_physics": LAMBDA_PHYSICS,
+            "lambda_initial": LAMBDA_INITIAL,
+            "lambda_boundary": LAMBDA_BOUNDARY,
+
+            "Bi_g": BI_G,
+            "Bi_c": BI_C,
+
+            "T_c_star": T_C_STAR,
+            "T_root_star": T_ROOT_STAR,
+
+            "volumetric_heat_source": VOLUMETRIC_HEAT_SOURCE,
+        },
+    }
+
+
+# --------------------------------------------------
 # TRAINING FUNCTION
 # --------------------------------------------------
 
@@ -157,17 +265,50 @@ def train_pinn():
 
     print("\nAEROTWIN PINN TRAINING")
     print("----------------------")
+
     print("Device:", device)
-    print("Epochs:", EPOCHS)
-    print("Learning rate:", LEARNING_RATE)
+    print("Maximum epochs:", EPOCHS)
+    print("Initial learning rate:", LEARNING_RATE)
 
-    # Initialize fresh PINN.
-    model = PINNTemperatureModel().to(device)
+    print("Hot-gas Biot number:", BI_G)
+    print("Coolant Biot number:", BI_C)
+    print("Coolant dimensionless temperature:", T_C_STAR)
+    print("Root dimensionless temperature:", T_ROOT_STAR)
 
-    optimizer = torch.optim.Adam(
-        model.parameters(),
-        lr=LEARNING_RATE,
+    # --------------------------------------------------
+    # 1. LOAD PRETRAINED MODEL
+    # --------------------------------------------------
+
+    model = PretrainedPINNTemperatureModel().to(device)
+
+    trainable_parameters = sum(
+        parameter.numel()
+        for parameter in model.parameters()
+        if parameter.requires_grad
     )
+
+    print("Trainable parameters:", trainable_parameters)
+
+    # --------------------------------------------------
+    # 2. PREPARE SUPERVISED OBSERVATIONS
+    # --------------------------------------------------
+
+    print("\nPreparing supervised observations...")
+
+    observations = prepare_pinn_observations()
+
+    X_train = observations["X_train_raw"].to(device)
+    T_train = observations["T_train_star"].to(device)
+
+    X_val = observations["X_val_raw"].to(device)
+    T_val = observations["T_val_star"].to(device)
+
+    print("Training observations:", X_train.shape)
+    print("Validation observations:", X_val.shape)
+
+    # --------------------------------------------------
+    # 3. PREPARE PHYSICS TRAINING POINTS
+    # --------------------------------------------------
 
     (
         collocation_coordinates,
@@ -175,13 +316,48 @@ def train_pinn():
         boundaries,
     ) = prepare_training_data(device)
 
+    # --------------------------------------------------
+    # 4. OPTIMIZER
+    # --------------------------------------------------
+
+    optimizer = torch.optim.Adam(
+        model.parameters(),
+        lr=LEARNING_RATE,
+    )
+
+    # --------------------------------------------------
+    # 5. LEARNING RATE SCHEDULER
+    # --------------------------------------------------
+
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer,
+        mode="min",
+        factor=SCHEDULER_FACTOR,
+        patience=SCHEDULER_PATIENCE,
+        threshold=SCHEDULER_THRESHOLD,
+        threshold_mode="abs",
+    )
+
     history = []
 
     best_loss = float("inf")
     best_epoch = 0
     best_state = None
 
-    print("\nStarting PINN training...\n")
+    best_validation_loss = float("inf")
+    best_validation_epoch = 0
+    best_validation_state = None
+
+    early_stopping_best = float("inf")
+    epochs_without_improvement = 0
+
+    epochs_completed = 0
+
+    # --------------------------------------------------
+    # 6. TRAINING LOOP
+    # --------------------------------------------------
+
+    print("\nStarting integrated PINN training...\n")
 
     for epoch in range(1, EPOCHS + 1):
 
@@ -189,20 +365,47 @@ def train_pinn():
 
         optimizer.zero_grad()
 
-        # 1. Interior PDE loss.
+        current_learning_rate = (
+            optimizer.param_groups[0]["lr"]
+        )
+
+        # ----------------------------------------------
+        # A. SUPERVISED DATA LOSS
+        # ----------------------------------------------
+
+        predicted_training_temperature = (
+            model.predict_temperature(X_train)
+        )
+
+        data_loss = compute_data_loss(
+            predicted_training_temperature,
+            T_train,
+        )
+
+        # ----------------------------------------------
+        # B. PDE LOSS
+        # ----------------------------------------------
+
         physics_loss = compute_pde_loss(
             model,
             collocation_coordinates,
         )
 
-        # 2. Initial-condition loss.
+        # ----------------------------------------------
+        # C. INITIAL CONDITION LOSS
+        # ----------------------------------------------
+
         initial_loss = compute_initial_condition_loss(
             model,
             initial_coordinates,
         )
 
-        # 3. Four boundary-condition losses.
+        # ----------------------------------------------
+        # D. BOUNDARY CONDITION LOSSES
+        # ----------------------------------------------
+
         boundary_losses = compute_boundary_condition_loss(
+
             model=model,
 
             hot_gas_coordinates=boundaries["gas"][0],
@@ -218,6 +421,7 @@ def train_pinn():
 
             Bi_g=BI_G,
             Bi_c=BI_C,
+
             T_c_star=T_C_STAR,
             T_root_star=T_ROOT_STAR,
         )
@@ -226,18 +430,15 @@ def train_pinn():
             "boundary_condition_loss"
         ]
 
-        # No trusted supervised observations are available.
-        # Use zero data loss to preserve the existing API.
-        data_loss = torch.zeros(
-            (),
-            dtype=physics_loss.dtype,
-            device=device,
-        )
+        # ----------------------------------------------
+        # E. COMBINED PINN LOSS
+        # ----------------------------------------------
 
-        # 4. Combine the three active PINN losses.
         losses = compute_combined_loss(
+
             data_loss=data_loss,
             physics_loss=physics_loss,
+
             initial_condition_loss=initial_loss,
             boundary_condition_loss=boundary_loss,
 
@@ -248,32 +449,42 @@ def train_pinn():
 
         total_loss = losses["total_loss"]
 
-        if not torch.isfinite(total_loss):
-            raise RuntimeError(
-                f"Non-finite loss at epoch {epoch}."
-            )
+        # ----------------------------------------------
+        # F. NUMERICAL STABILITY CHECKS
+        # ----------------------------------------------
 
-        # 5. Backpropagation.
-        total_loss.backward()
+        for name, loss in losses.items():
 
-        optimizer.step()
+            if not torch.isfinite(loss).all():
 
-        # Record training history.
-        record = {
-            "epoch": epoch,
-            "total_loss": total_loss.item(),
-            "physics_loss": physics_loss.item(),
-            "initial_loss": initial_loss.item(),
-            "boundary_loss": boundary_loss.item(),
-            "hot_gas_loss": boundary_losses["hot_gas_loss"].item(),
-            "coolant_loss": boundary_losses["coolant_loss"].item(),
-            "root_loss": boundary_losses["root_loss"].item(),
-            "tip_loss": boundary_losses["tip_loss"].item(),
-        }
-
-        history.append(record)
+                raise RuntimeError(
+                    f"Non-finite {name} at epoch {epoch}."
+                )
 
         current_loss = total_loss.item()
+
+        # ----------------------------------------------
+        # G. VALIDATION LOSS
+        # ----------------------------------------------
+
+        validation_loss = calculate_validation_loss(
+            model,
+            X_val,
+            T_val,
+        )
+
+        if not np.isfinite(validation_loss):
+
+            raise RuntimeError(
+                f"Non-finite validation loss at epoch {epoch}."
+            )
+
+        # Restore training mode before the optimizer update.
+        model.train()
+
+        # ----------------------------------------------
+        # H. SAVE BEST COMBINED-LOSS MODEL
+        # ----------------------------------------------
 
         if current_loss < best_loss:
 
@@ -284,52 +495,220 @@ def train_pinn():
                 model.state_dict()
             )
 
+        # ----------------------------------------------
+        # I. SAVE BEST VALIDATION MODEL
+        # ----------------------------------------------
+
+        if validation_loss < best_validation_loss:
+
+            best_validation_loss = validation_loss
+            best_validation_epoch = epoch
+
+            best_validation_state = copy.deepcopy(
+                model.state_dict()
+            )
+
+        # ----------------------------------------------
+        # J. BACKPROPAGATION
+        # ----------------------------------------------
+
+        total_loss.backward()
+
+        torch.nn.utils.clip_grad_norm_(
+            model.parameters(),
+            max_norm=GRADIENT_CLIP_NORM,
+        )
+
+        optimizer.step()
+
+        scheduler.step(current_loss)
+
+        # ----------------------------------------------
+        # K. EARLY STOPPING
+        # ----------------------------------------------
+
+        if (
+            current_loss
+            < early_stopping_best - EARLY_STOPPING_MIN_DELTA
+        ):
+
+            early_stopping_best = current_loss
+            epochs_without_improvement = 0
+
+        else:
+
+            epochs_without_improvement += 1
+
+        # ----------------------------------------------
+        # L. RECORD TRAINING HISTORY
+        # ----------------------------------------------
+
+        record = {
+
+            "epoch": epoch,
+
+            "total_loss": current_loss,
+
+            "data_loss": data_loss.item(),
+            "validation_loss": validation_loss,
+
+            "physics_loss": physics_loss.item(),
+            "initial_loss": initial_loss.item(),
+
+            "boundary_loss": boundary_loss.item(),
+
+            "hot_gas_loss": (
+                boundary_losses["hot_gas_loss"].item()
+            ),
+
+            "coolant_loss": (
+                boundary_losses["coolant_loss"].item()
+            ),
+
+            "root_loss": (
+                boundary_losses["root_loss"].item()
+            ),
+
+            "tip_loss": (
+                boundary_losses["tip_loss"].item()
+            ),
+
+            "learning_rate": current_learning_rate,
+        }
+
+        history.append(record)
+
+        epochs_completed = epoch
+
         if epoch == 1 or epoch % 50 == 0:
 
             print(
                 f"Epoch [{epoch}/{EPOCHS}] "
                 f"Total: {current_loss:.8f} | "
+                f"Data: {data_loss.item():.8f} | "
+                f"Val: {validation_loss:.8f} | "
                 f"PDE: {physics_loss.item():.8f} | "
                 f"IC: {initial_loss.item():.8f} | "
-                f"BC: {boundary_loss.item():.8f}"
+                f"BC: {boundary_loss.item():.8f} | "
+                f"LR: {current_learning_rate:.6g}"
             )
 
+        if (
+            epochs_without_improvement
+            >= EARLY_STOPPING_PATIENCE
+        ):
+
+            print(
+                "\nEarly stopping triggered at epoch",
+                epoch,
+            )
+
+            break
+
     # --------------------------------------------------
-    # SAVE BEST MODEL
+    # 7. VALIDATE CHECKPOINTS
     # --------------------------------------------------
 
-    checkpoint_path = OUTPUT_DIR / "best_pinn_model.pth"
+    if best_state is None:
+
+        raise RuntimeError(
+            "Training did not produce a valid PINN checkpoint."
+        )
+
+    if best_validation_state is None:
+
+        raise RuntimeError(
+            "Training did not produce a validation checkpoint."
+        )
+
+    # --------------------------------------------------
+    # 8. CHECKPOINT METADATA
+    # --------------------------------------------------
+
+    checkpoint_metadata = create_checkpoint_metadata(
+        model,
+        epochs_completed,
+    )
+
+    # --------------------------------------------------
+    # 9. SAVE BEST COMBINED PINN CHECKPOINT
+    # --------------------------------------------------
+
+    checkpoint_path = (
+        OUTPUT_DIR / "best_pinn_model.pth"
+    )
+
+    pinn_checkpoint = {
+
+        **checkpoint_metadata,
+
+        "model_state_dict": best_state,
+
+        "best_epoch": best_epoch,
+        "best_loss": best_loss,
+
+        "best_selection_metric": "combined_training_loss",
+
+        "best_validation_epoch": best_validation_epoch,
+        "best_validation_loss": best_validation_loss,
+    }
 
     torch.save(
-        {
-            "model_state_dict": best_state,
-            "best_epoch": best_epoch,
-            "best_loss": best_loss,
-            "model_config": {
-                "input_features": 4,
-                "hidden_layers": (64, 64, 64),
-                "output_features": 1,
-                "activation": "tanh",
-            },
-            "training_parameters": {
-                "epochs": EPOCHS,
-                "learning_rate": LEARNING_RATE,
-                "Bi_g": BI_G,
-                "Bi_c": BI_C,
-                "T_c_star": T_C_STAR,
-                "T_root_star": T_ROOT_STAR,
-            },
-        },
+        pinn_checkpoint,
         checkpoint_path,
     )
 
     # --------------------------------------------------
-    # SAVE TRAINING HISTORY
+    # 10. SAVE BEST VALIDATION CHECKPOINT
+    # --------------------------------------------------
+
+    validation_checkpoint_path = (
+        OUTPUT_DIR / "best_validation_model.pth"
+    )
+
+    validation_checkpoint = {
+
+        **checkpoint_metadata,
+
+        "model_state_dict": best_validation_state,
+
+        "best_epoch": best_validation_epoch,
+        "best_loss": best_validation_loss,
+
+        "best_selection_metric": "validation_data_loss",
+
+        "best_validation_epoch": best_validation_epoch,
+        "best_validation_loss": best_validation_loss,
+    }
+
+    torch.save(
+        validation_checkpoint,
+        validation_checkpoint_path,
+    )
+
+    # --------------------------------------------------
+    # 11. RESTORE BEST COMBINED PINN MODEL
+    # --------------------------------------------------
+
+    model.load_state_dict(best_state)
+
+    combined_checkpoint_validation_loss = (
+        calculate_validation_loss(
+            model,
+            X_val,
+            T_val,
+        )
+    )
+
+    # --------------------------------------------------
+    # 12. SAVE TRAINING HISTORY
     # --------------------------------------------------
 
     history_dataframe = pd.DataFrame(history)
 
-    history_path = OUTPUT_DIR / "training_history.csv"
+    history_path = (
+        OUTPUT_DIR / "training_history.csv"
+    )
 
     history_dataframe.to_csv(
         history_path,
@@ -337,15 +716,27 @@ def train_pinn():
     )
 
     # --------------------------------------------------
-    # PLOT TRAINING LOSSES
+    # 13. PLOT TRAINING LOSSES
     # --------------------------------------------------
 
-    plt.figure(figsize=(10, 6))
+    plt.figure(figsize=(11, 6))
 
     plt.plot(
         history_dataframe["epoch"],
         history_dataframe["total_loss"],
         label="Total Loss",
+    )
+
+    plt.plot(
+        history_dataframe["epoch"],
+        history_dataframe["data_loss"],
+        label="Data Loss",
+    )
+
+    plt.plot(
+        history_dataframe["epoch"],
+        history_dataframe["validation_loss"],
+        label="Validation Data Loss",
     )
 
     plt.plot(
@@ -368,13 +759,18 @@ def train_pinn():
 
     plt.xlabel("Epoch")
     plt.ylabel("Loss")
-    plt.title("AeroTwin PINN Training Loss")
+
+    plt.title(
+        "AeroTwin Integrated PINN Training"
+    )
+
     plt.legend()
     plt.grid(True)
-
     plt.tight_layout()
 
-    plot_path = OUTPUT_DIR / "training_loss.png"
+    plot_path = (
+        OUTPUT_DIR / "training_loss.png"
+    )
 
     plt.savefig(
         plot_path,
@@ -384,16 +780,33 @@ def train_pinn():
     plt.close()
 
     # --------------------------------------------------
-    # TRAINING SUMMARY
+    # 14. TRAINING SUMMARY
     # --------------------------------------------------
 
     print("\nPINN TRAINING COMPLETED")
     print("-----------------------")
 
-    print("Best epoch:", best_epoch)
-    print("Best training loss:", best_loss)
+    print("Epochs completed:", epochs_completed)
 
-    print("Checkpoint:", checkpoint_path)
+    print("\nBest combined PINN checkpoint:")
+
+    print("Best combined-loss epoch:", best_epoch)
+    print("Best combined training loss:", best_loss)
+
+    print(
+        "Validation loss of combined checkpoint:",
+        combined_checkpoint_validation_loss,
+    )
+
+    print("\nBest supervised validation checkpoint:")
+
+    print("Best validation epoch:", best_validation_epoch)
+    print("Best validation loss:", best_validation_loss)
+
+    print("\nGenerated files:")
+
+    print("PINN checkpoint:", checkpoint_path)
+    print("Validation checkpoint:", validation_checkpoint_path)
     print("History:", history_path)
     print("Training plot:", plot_path)
 
