@@ -1,0 +1,4 @@
+model,checkpoint,checkpoint_epoch,MAE_K,MSE_K2,RMSE_K,R2,validation_samples
+Week 1 Pretrained Model,C:\Users\lenovo\AeroTwin-Infotact-Project-Team51\scientific_ml\models\best_temperature_model.pth,,0.6373597383499146,0.7619274258613586,0.8728845715522766,0.9988764524459839,1000
+Day 4 Best Combined PINN,C:\Users\lenovo\AeroTwin-Infotact-Project-Team51\scientific_ml\pinn\outputs\day4_full_training\best_pinn_model.pth,500.0,81.43917083740234,9158.1435546875,95.69818878173828,-12.504984855651855,1000
+Day 4 Best Validation PINN,C:\Users\lenovo\AeroTwin-Infotact-Project-Team51\scientific_ml\pinn\outputs\day4_full_training\best_validation_model.pth,1.0,0.6373597383499146,0.7619274258613586,0.8728845715522766,0.9988764524459839,1000
