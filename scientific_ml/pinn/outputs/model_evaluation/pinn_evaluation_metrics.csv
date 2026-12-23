@@ -1,0 +1,2 @@
+evaluation_points,boundary_points_per_face,initial_points,checkpoint_epoch,checkpoint_training_loss,pde_loss,initial_condition_loss,boundary_condition_loss,hot_gas_loss,coolant_loss,root_loss,tip_loss
+1000,200,200,500,0.4407007098197937,0.08380457758903503,0.005909285042434931,0.3543560802936554,0.29414594173431396,0.05395355075597763,0.005567527376115322,0.0006890741060487926

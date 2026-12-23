@@ -1,0 +1,65 @@
+AEROTWIN - PINN MODEL EVALUATION SUMMARY
+=========================================
+
+1. PINN EVALUATION METRICS
+--------------------------
+evaluation_points: 1000.0
+boundary_points_per_face: 200.0
+initial_points: 200.0
+checkpoint_epoch: 500.0
+checkpoint_training_loss: 0.4407007098197937
+pde_loss: 0.08380457758903503
+initial_condition_loss: 0.005909285042434931
+boundary_condition_loss: 0.3543560802936554
+hot_gas_loss: 0.29414594173431396
+coolant_loss: 0.05395355075597763
+root_loss: 0.005567527376115322
+tip_loss: 0.0006890741060487926
+
+2. PDE RESIDUAL STATISTICS
+--------------------------
+residual_count: 1000
+residual_mean: -0.17556889284658245
+residual_std: 0.22900127073776044
+residual_mae: 0.2428205049962271
+residual_rmse: 0.2885585176959499
+residual_max_absolute: 1.1797044277191162
+
+3. MODEL COMPARISON
+-------------------
+Model: Week 1 Pretrained Model
+Checkpoint epoch: nan
+MAE (K): 0.6373597383499146
+RMSE (K): 0.8728845715522766
+R2: 0.9988764524459839
+
+Model: Day 4 Best Combined PINN
+Checkpoint epoch: 500.0
+MAE (K): 81.43917083740234
+RMSE (K): 95.69818878173828
+R2: -12.504984855651855
+
+Model: Day 4 Best Validation PINN
+Checkpoint epoch: 1.0
+MAE (K): 0.6373597383499146
+RMSE (K): 0.8728845715522766
+R2: 0.9988764524459839
+
+4. EVALUATION OBSERVATIONS
+--------------------------
+The Week 1 pretrained model provides the supervised baseline.
+The validation-selected PINN has prediction metrics close to the supervised baseline.
+The combined PINN has substantially higher prediction error on the validation observations.
+The combined PINN should not be reported as an improvement over the baseline.
+
+5. GENERATED OUTPUTS
+---------------------
+pinn_evaluation_metrics.csv
+pde_residual_statistics.csv
+model_comparison_results.csv
+model_prediction_comparison.csv
+training_history.csv
+evaluation_summary.txt
+
+PDE residual statistics were calculated using 1000 newly sampled dimensionless coordinates.
+They are distinct from the independent temperature prediction metrics.
