@@ -23,7 +23,7 @@ One shared scale matters: scaling axes differently would change the Laplacian in
 Usage:
   python generate_collocation_points.py --mesh data/blade.obj --n 10000 --seed 0 --out-dir data
 """
-
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -109,53 +109,39 @@ def main():
 
     checks = validate(mesh, pts, accept_rate)
 
+    out = Path(args.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    table = np.column_stack([np.arange(len(pts)), pts, norm])
+    np.savetxt(out / "collocation_points.csv", table, delimiter=",",
+               header="index,x,y,z,xn,yn,zn", comments="", fmt=["%d"] + ["%.6f"] * 6)
+    np.save(out / "collocation_points_normalized.npy", norm.astype(np.float32))
 
-def validate(mesh, pts, accept_rate):
-    """Checks that do not trust the sampler: they test the finished points directly."""
-    lo, hi = mesh.bounds
-    bbox_vol = float(np.prod(hi - lo))
-    n = len(pts)
-    mc_volume = bbox_vol * accept_rate
-    # standard error of a hit-rate estimate from `tried` samples is roughly sqrt(p(1-p)/tried);
-    # with `n` hits that is about  vol * sqrt((1-p)/n)  -> use 4 sigma as the tolerance
-    tol = 4 * np.sqrt((1 - accept_rate) / n)
-    rel_err = abs(mc_volume - mesh.volume) / mesh.volume
-    thirds = np.histogram(pts[:, 1], bins=3, range=(lo[1], hi[1]))[0] / n
-    return {
-        "n_points": int(n),
-        "all_finite": bool(np.isfinite(pts).all()),
-        "all_inside_mesh": bool(contains_chunked(mesh, pts).all()),
-        "all_inside_bbox": bool(((pts >= lo) & (pts <= hi)).all()),
-        "duplicates": int(n - len(np.unique(np.round(pts, 9), axis=0))),
-        "mesh_watertight": bool(mesh.is_watertight),
-        "mesh_volume": float(mesh.volume),
-        "monte_carlo_volume": float(mc_volume),
-        "volume_rel_error": float(rel_err),
-        "volume_tolerance_4sigma": float(tol),
-        "volume_check_passed": bool(rel_err <= tol),
-        "share_of_points_by_span_third_root_mid_tip": [round(float(s), 4) for s in thirds],
+    meta = {
+        "description": "Random collocation points, uniform in the blade volume (rejection sampling).",
+        "mesh_file": str(args.mesh), "seed": args.seed, "n_points": int(len(pts)),
+        "samples_tried": int(tried), "acceptance_rate": accept_rate,
+        "bbox_min": bmin.tolist(), "bbox_max": bmax.tolist(), "L_ref": L_ref,
+        "normalisation": "xn = (x - bbox_min) / L_ref   (same L_ref for x, y, z)",
+        "normalised_ranges": {"min": norm.min(0).tolist(), "max": norm.max(0).tolist()},
+        "checks": checks,
     }
+    (out / "collocation_meta.json").write_text(json.dumps(meta, indent=2))
+
+    print(f"mesh: {args.mesh}  watertight={checks['mesh_watertight']}  volume={checks['mesh_volume']:.5f}")
+    print(f"tried {tried} random points, kept {len(pts)}  (acceptance {accept_rate:.3%})")
+    print(f"bbox_min {np.round(bmin, 4)}  bbox_max {np.round(bmax, 4)}  L_ref {L_ref:.4f}")
+    print(f"normalised min {np.round(norm.min(0), 4)}  max {np.round(norm.max(0), 4)}")
+    for k in ("all_finite", "all_inside_mesh", "all_inside_bbox", "duplicates"):
+        print(f"  {k}: {checks[k]}")
+    print(f"  volume: mesh {checks['mesh_volume']:.5f} vs Monte Carlo {checks['monte_carlo_volume']:.5f} "
+          f"(error {checks['volume_rel_error']:.2%}, tolerance {checks['volume_tolerance_4sigma']:.2%}) "
+          f"-> {'PASS' if checks['volume_check_passed'] else 'FAIL'}")
+    print(f"  share of points root/mid/tip third: {checks['share_of_points_by_span_third_root_mid_tip']}")
+    ok = (checks["all_finite"] and checks["all_inside_mesh"] and checks["all_inside_bbox"]
+          and checks["duplicates"] == 0 and checks["volume_check_passed"])
+    print("ALL CHECKS PASSED" if ok else "SOME CHECKS FAILED")
+    sys.exit(0 if ok else 1)
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--mesh", default="data/blade.obj", help="closed blade mesh (.obj or .glb)")
-    ap.add_argument("--n", type=int, default=10000, help="number of collocation points")
-    ap.add_argument("--seed", type=int, default=0, help="random seed (same seed = same points)")
-    ap.add_argument("--out-dir", default="data")
-    args = ap.parse_args()
-
-    # process=False keeps the mesh exactly as it is in the file (no merging or reordering)
-    mesh = trimesh.load(args.mesh, force="mesh", process=False)
-    if not mesh.is_watertight:
-        sys.exit("ERROR: mesh is not watertight, so 'inside' is not well defined. "
-                 "Fix the mesh (holes) before generating points.")
-
-    rng = np.random.default_rng(args.seed)
-    pts, accept_rate, tried = sample_inside(mesh, args.n, rng)
-
-    bmin, bmax = mesh.bounds
-    L_ref = float((bmax - bmin).max())
-    norm = (pts - bmin) / L_ref
-
-    checks = validate(mesh, pts, accept_rate)
+if __name__ == "__main__":
+    main()
