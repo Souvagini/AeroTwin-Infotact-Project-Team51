@@ -29,6 +29,10 @@ from scientific_ml.pinn.collocation import (
     generate_collocation_points,
 )
 
+from scientific_ml.pinn.adaptive_collocation import (
+    adaptive_resample_collocation_points,
+)
+
 from scientific_ml.pinn.boundary_points import (
     generate_boundary_points,
 )
@@ -74,6 +78,14 @@ SCHEDULER_THRESHOLD = 1e-6
 
 EARLY_STOPPING_PATIENCE = 100
 EARLY_STOPPING_MIN_DELTA = 1e-6
+
+# Residual-guided adaptive collocation settings
+ADAPTIVE_SAMPLING_ENABLED = True
+ADAPTIVE_RESAMPLING_INTERVAL = 50
+ADAPTIVE_NEW_POINTS = 250
+ADAPTIVE_CANDIDATES = 2000
+ADAPTIVE_TOP_FRACTION = 0.20
+ADAPTIVE_RESIDUAL_BATCH_SIZE = 256
 
 
 # --------------------------------------------------
@@ -339,6 +351,7 @@ def train_pinn():
     )
 
     history = []
+    adaptive_sampling_history = []
 
     best_loss = float("inf")
     best_epoch = 0
@@ -521,18 +534,51 @@ def train_pinn():
 
         optimizer.step()
 
-        scheduler.step(current_loss)
+        # ----------------------------------------------
+        # ADAPTIVE RESIDUAL-GUIDED COLLOCATION
+        # ----------------------------------------------
+
+        if (
+            ADAPTIVE_SAMPLING_ENABLED
+            and epoch % ADAPTIVE_RESAMPLING_INTERVAL == 0
+            and epoch < EPOCHS
+        ):
+            collocation_coordinates, sampling_statistics = (
+                adaptive_resample_collocation_points(
+                    model=model,
+                    existing_coordinates=collocation_coordinates,
+                    n_new_points=ADAPTIVE_NEW_POINTS,
+                    n_candidates=ADAPTIVE_CANDIDATES,
+                    top_fraction=ADAPTIVE_TOP_FRACTION,
+                    batch_size=ADAPTIVE_RESIDUAL_BATCH_SIZE,
+                    seed=RANDOM_SEED + epoch,
+                )
+            )
+
+            sampling_statistics["epoch"] = epoch
+            adaptive_sampling_history.append(sampling_statistics)
+
+            print(
+                f"Adaptive sampling at epoch {epoch}: "
+                f"added {sampling_statistics['added_unique_points']} points | "
+                f"mean residual "
+                f"{sampling_statistics['mean_candidate_residual']:.6g} | "
+                f"max residual "
+                f"{sampling_statistics['max_candidate_residual']:.6g}"
+            )
+
+        scheduler.step(validation_loss)
 
         # ----------------------------------------------
         # K. EARLY STOPPING
         # ----------------------------------------------
 
         if (
-            current_loss
+            validation_loss
             < early_stopping_best - EARLY_STOPPING_MIN_DELTA
         ):
 
-            early_stopping_best = current_loss
+            early_stopping_best = validation_loss
             epochs_without_improvement = 0
 
         else:
@@ -715,6 +761,31 @@ def train_pinn():
         index=False,
     )
 
+    adaptive_history_path = (
+        OUTPUT_DIR / "adaptive_sampling_history.csv"
+    )
+
+    adaptive_history_dataframe = pd.DataFrame(
+        adaptive_sampling_history,
+        columns=[
+            "epoch",
+            "candidate_count",
+            "existing_point_count",
+            "requested_new_points",
+            "added_unique_points",
+            "high_residual_pool_size",
+            "mean_candidate_residual",
+            "max_candidate_residual",
+            "mean_selected_residual",
+            "selection_threshold",
+        ],
+    )
+
+    adaptive_history_dataframe.to_csv(
+        adaptive_history_path,
+        index=False,
+    )
+
     # --------------------------------------------------
     # 13. PLOT TRAINING LOSSES
     # --------------------------------------------------
@@ -808,6 +879,7 @@ def train_pinn():
     print("PINN checkpoint:", checkpoint_path)
     print("Validation checkpoint:", validation_checkpoint_path)
     print("History:", history_path)
+    print("Adaptive sampling history:", adaptive_history_path)
     print("Training plot:", plot_path)
 
     return model, history_dataframe
