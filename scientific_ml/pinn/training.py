@@ -66,20 +66,25 @@ N_BOUNDARY = 200
 EPOCHS = 500
 LEARNING_RATE = 0.0001
 
+# Configurable combined-loss weights
+LAMBDA_DATA = 1.0
 LAMBDA_PHYSICS = 1.0
 LAMBDA_INITIAL = 1.0
 LAMBDA_BOUNDARY = 1.0
 
+# Gradient clipping
 GRADIENT_CLIP_NORM = 1.0
 
+# Learning-rate scheduler
 SCHEDULER_FACTOR = 0.5
 SCHEDULER_PATIENCE = 30
 SCHEDULER_THRESHOLD = 1e-6
 
+# Early stopping
 EARLY_STOPPING_PATIENCE = 100
 EARLY_STOPPING_MIN_DELTA = 1e-6
 
-# Residual-guided adaptive collocation settings
+# Residual-guided adaptive collocation
 ADAPTIVE_SAMPLING_ENABLED = True
 ADAPTIVE_RESAMPLING_INTERVAL = 50
 ADAPTIVE_NEW_POINTS = 250
@@ -243,10 +248,13 @@ def create_checkpoint_metadata(model, epochs_completed):
             "early_stopping_patience": EARLY_STOPPING_PATIENCE,
             "early_stopping_min_delta": EARLY_STOPPING_MIN_DELTA,
 
+            # Combined PINN loss weights
+            "lambda_data": LAMBDA_DATA,
             "lambda_physics": LAMBDA_PHYSICS,
             "lambda_initial": LAMBDA_INITIAL,
             "lambda_boundary": LAMBDA_BOUNDARY,
 
+            # Physical parameters
             "Bi_g": BI_G,
             "Bi_c": BI_C,
 
@@ -254,6 +262,15 @@ def create_checkpoint_metadata(model, epochs_completed):
             "T_root_star": T_ROOT_STAR,
 
             "volumetric_heat_source": VOLUMETRIC_HEAT_SOURCE,
+        },
+
+        "adaptive_sampling": {
+            "enabled": ADAPTIVE_SAMPLING_ENABLED,
+            "resampling_interval": ADAPTIVE_RESAMPLING_INTERVAL,
+            "new_points": ADAPTIVE_NEW_POINTS,
+            "candidate_points": ADAPTIVE_CANDIDATES,
+            "top_fraction": ADAPTIVE_TOP_FRACTION,
+            "residual_batch_size": ADAPTIVE_RESIDUAL_BATCH_SIZE,
         },
     }
 
@@ -282,10 +299,18 @@ def train_pinn():
     print("Maximum epochs:", EPOCHS)
     print("Initial learning rate:", LEARNING_RATE)
 
+    print("\nCombined loss weights:")
+    print("Data:", LAMBDA_DATA)
+    print("Physics:", LAMBDA_PHYSICS)
+    print("Initial condition:", LAMBDA_INITIAL)
+    print("Boundary condition:", LAMBDA_BOUNDARY)
+
+    print("\nPhysical parameters:")
     print("Hot-gas Biot number:", BI_G)
     print("Coolant Biot number:", BI_C)
     print("Coolant dimensionless temperature:", T_C_STAR)
     print("Root dimensionless temperature:", T_ROOT_STAR)
+    print("Volumetric heat source:", VOLUMETRIC_HEAT_SOURCE)
 
     # --------------------------------------------------
     # 1. LOAD PRETRAINED MODEL
@@ -299,7 +324,7 @@ def train_pinn():
         if parameter.requires_grad
     )
 
-    print("Trainable parameters:", trainable_parameters)
+    print("\nTrainable parameters:", trainable_parameters)
 
     # --------------------------------------------------
     # 2. PREPARE SUPERVISED OBSERVATIONS
@@ -444,7 +469,7 @@ def train_pinn():
         ]
 
         # ----------------------------------------------
-        # E. COMBINED PINN LOSS
+        # E. WEIGHTED COMBINED PINN LOSS
         # ----------------------------------------------
 
         losses = compute_combined_loss(
@@ -455,6 +480,7 @@ def train_pinn():
             initial_condition_loss=initial_loss,
             boundary_condition_loss=boundary_loss,
 
+            lambda_data=LAMBDA_DATA,
             lambda_physics=LAMBDA_PHYSICS,
             lambda_initial=LAMBDA_INITIAL,
             lambda_boundary=LAMBDA_BOUNDARY,
@@ -492,7 +518,7 @@ def train_pinn():
                 f"Non-finite validation loss at epoch {epoch}."
             )
 
-        # Restore training mode before the optimizer update.
+        # Restore training mode before optimizer update.
         model.train()
 
         # ----------------------------------------------
@@ -527,22 +553,30 @@ def train_pinn():
 
         total_loss.backward()
 
-        torch.nn.utils.clip_grad_norm_(
+        gradient_norm = torch.nn.utils.clip_grad_norm_(
             model.parameters(),
             max_norm=GRADIENT_CLIP_NORM,
         )
 
+        if not torch.isfinite(gradient_norm):
+
+            raise RuntimeError(
+                f"Non-finite gradient norm at epoch {epoch}."
+            )
+
         optimizer.step()
 
         # ----------------------------------------------
-        # ADAPTIVE RESIDUAL-GUIDED COLLOCATION
+        # K. ADAPTIVE RESIDUAL-GUIDED COLLOCATION
         # ----------------------------------------------
 
         if (
             ADAPTIVE_SAMPLING_ENABLED
+            and ADAPTIVE_RESAMPLING_INTERVAL > 0
             and epoch % ADAPTIVE_RESAMPLING_INTERVAL == 0
             and epoch < EPOCHS
         ):
+
             collocation_coordinates, sampling_statistics = (
                 adaptive_resample_collocation_points(
                     model=model,
@@ -556,21 +590,28 @@ def train_pinn():
             )
 
             sampling_statistics["epoch"] = epoch
-            adaptive_sampling_history.append(sampling_statistics)
+            adaptive_sampling_history.append(
+                sampling_statistics
+            )
 
             print(
                 f"Adaptive sampling at epoch {epoch}: "
-                f"added {sampling_statistics['added_unique_points']} points | "
+                f"added "
+                f"{sampling_statistics['added_unique_points']} points | "
                 f"mean residual "
                 f"{sampling_statistics['mean_candidate_residual']:.6g} | "
                 f"max residual "
                 f"{sampling_statistics['max_candidate_residual']:.6g}"
             )
 
+        # ----------------------------------------------
+        # L. LEARNING RATE SCHEDULER
+        # ----------------------------------------------
+
         scheduler.step(validation_loss)
 
         # ----------------------------------------------
-        # K. EARLY STOPPING
+        # M. EARLY STOPPING
         # ----------------------------------------------
 
         if (
@@ -586,7 +627,7 @@ def train_pinn():
             epochs_without_improvement += 1
 
         # ----------------------------------------------
-        # L. RECORD TRAINING HISTORY
+        # N. RECORD TRAINING HISTORY
         # ----------------------------------------------
 
         record = {
@@ -619,6 +660,25 @@ def train_pinn():
                 boundary_losses["tip_loss"].item()
             ),
 
+            # Individual weighted contributions
+            "weighted_data_loss": (
+                LAMBDA_DATA * data_loss.item()
+            ),
+
+            "weighted_physics_loss": (
+                LAMBDA_PHYSICS * physics_loss.item()
+            ),
+
+            "weighted_initial_loss": (
+                LAMBDA_INITIAL * initial_loss.item()
+            ),
+
+            "weighted_boundary_loss": (
+                LAMBDA_BOUNDARY * boundary_loss.item()
+            ),
+
+            "gradient_norm": gradient_norm.item(),
+
             "learning_rate": current_learning_rate,
         }
 
@@ -636,6 +696,7 @@ def train_pinn():
                 f"PDE: {physics_loss.item():.8f} | "
                 f"IC: {initial_loss.item():.8f} | "
                 f"BC: {boundary_loss.item():.8f} | "
+                f"Grad: {gradient_norm.item():.6g} | "
                 f"LR: {current_learning_rate:.6g}"
             )
 

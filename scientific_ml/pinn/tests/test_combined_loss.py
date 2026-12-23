@@ -1,4 +1,5 @@
-﻿import torch
+﻿
+import torch
 
 from scientific_ml.pinn.model import PINNTemperatureModel
 from scientific_ml.pinn.physics_loss import compute_pde_loss
@@ -13,6 +14,10 @@ from scientific_ml.pinn.combined_loss import (
     compute_combined_loss,
 )
 
+
+# --------------------------------------------------
+# COMPLETE PINN LOSS BACKPROPAGATION TEST
+# --------------------------------------------------
 
 def test_complete_combined_pinn_loss_backpropagation():
 
@@ -133,6 +138,7 @@ def test_complete_combined_pinn_loss_backpropagation():
         physics_loss=physics_loss,
         initial_condition_loss=initial_loss,
         boundary_condition_loss=boundary_loss,
+        lambda_data=1.0,
         lambda_physics=1.0,
         lambda_initial=1.0,
         lambda_boundary=1.0,
@@ -234,4 +240,185 @@ def test_complete_combined_pinn_loss_backpropagation():
 
     assert parameters_changed, (
         "Optimizer did not update model parameters."
+    )
+
+
+# --------------------------------------------------
+# CONFIGURABLE LOSS WEIGHT TEST
+# --------------------------------------------------
+
+def test_combined_loss_respects_configured_weights():
+
+    data_loss = torch.tensor(2.0)
+    physics_loss = torch.tensor(3.0)
+    initial_loss = torch.tensor(4.0)
+    boundary_loss = torch.tensor(5.0)
+
+    losses = compute_combined_loss(
+        data_loss=data_loss,
+        physics_loss=physics_loss,
+        initial_condition_loss=initial_loss,
+        boundary_condition_loss=boundary_loss,
+        lambda_data=2.0,
+        lambda_physics=3.0,
+        lambda_initial=4.0,
+        lambda_boundary=5.0,
+    )
+
+    expected_loss = (
+        2.0 * 2.0
+        + 3.0 * 3.0
+        + 4.0 * 4.0
+        + 5.0 * 5.0
+    )
+
+    assert torch.isclose(
+        losses["total_loss"],
+        torch.tensor(expected_loss),
+    )
+
+    assert torch.isclose(
+        losses["data_loss"],
+        data_loss,
+    )
+
+    assert torch.isclose(
+        losses["physics_loss"],
+        physics_loss,
+    )
+
+    assert torch.isclose(
+        losses["initial_condition_loss"],
+        initial_loss,
+    )
+
+    assert torch.isclose(
+        losses["boundary_condition_loss"],
+        boundary_loss,
+    )
+
+
+# --------------------------------------------------
+# DEFAULT WEIGHT BACKWARD COMPATIBILITY TEST
+# --------------------------------------------------
+
+def test_combined_loss_default_weights_preserve_previous_behavior():
+
+    data_loss = torch.tensor(2.0)
+    physics_loss = torch.tensor(3.0)
+    initial_loss = torch.tensor(4.0)
+    boundary_loss = torch.tensor(5.0)
+
+    losses = compute_combined_loss(
+        data_loss=data_loss,
+        physics_loss=physics_loss,
+        initial_condition_loss=initial_loss,
+        boundary_condition_loss=boundary_loss,
+    )
+
+    expected_loss = (
+        data_loss
+        + physics_loss
+        + initial_loss
+        + boundary_loss
+    )
+
+    assert torch.isclose(
+        losses["total_loss"],
+        expected_loss,
+    )
+
+
+# --------------------------------------------------
+# OPTIONAL BOUNDARY LOSS TEST
+# --------------------------------------------------
+
+def test_combined_loss_without_boundary_condition():
+
+    data_loss = torch.tensor(2.0)
+    physics_loss = torch.tensor(3.0)
+    initial_loss = torch.tensor(4.0)
+
+    losses = compute_combined_loss(
+        data_loss=data_loss,
+        physics_loss=physics_loss,
+        initial_condition_loss=initial_loss,
+        lambda_data=2.0,
+        lambda_physics=3.0,
+        lambda_initial=4.0,
+    )
+
+    expected_loss = (
+        2.0 * data_loss
+        + 3.0 * physics_loss
+        + 4.0 * initial_loss
+    )
+
+    assert torch.isclose(
+        losses["total_loss"],
+        expected_loss,
+    )
+
+    assert torch.isfinite(
+        losses["boundary_condition_loss"]
+    ).all()
+
+
+# --------------------------------------------------
+# CUSTOM WEIGHT GRADIENT TEST
+# --------------------------------------------------
+
+def test_weighted_combined_loss_supports_backpropagation():
+
+    data_loss = torch.tensor(
+        2.0,
+        requires_grad=True,
+    )
+
+    physics_loss = torch.tensor(
+        3.0,
+        requires_grad=True,
+    )
+
+    initial_loss = torch.tensor(
+        4.0,
+        requires_grad=True,
+    )
+
+    boundary_loss = torch.tensor(
+        5.0,
+        requires_grad=True,
+    )
+
+    losses = compute_combined_loss(
+        data_loss=data_loss,
+        physics_loss=physics_loss,
+        initial_condition_loss=initial_loss,
+        boundary_condition_loss=boundary_loss,
+        lambda_data=2.0,
+        lambda_physics=3.0,
+        lambda_initial=4.0,
+        lambda_boundary=5.0,
+    )
+
+    losses["total_loss"].backward()
+
+    assert torch.isclose(
+        data_loss.grad,
+        torch.tensor(2.0),
+    )
+
+    assert torch.isclose(
+        physics_loss.grad,
+        torch.tensor(3.0),
+    )
+
+    assert torch.isclose(
+        initial_loss.grad,
+        torch.tensor(4.0),
+    )
+
+    assert torch.isclose(
+        boundary_loss.grad,
+        torch.tensor(5.0),
     )
