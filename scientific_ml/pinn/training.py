@@ -1,6 +1,6 @@
-
 import copy
 import random
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -38,7 +38,7 @@ from scientific_ml.pinn.boundary_points import (
 )
 
 from scientific_ml.pinn.physics_loss import (
-    compute_pde_loss,
+    compute_batched_pde_loss,
 )
 
 from scientific_ml.pinn.initial_condition import (
@@ -62,6 +62,15 @@ from scientific_ml.pinn.combined_loss import (
 N_COLLOCATION = 1000
 N_INITIAL = 200
 N_BOUNDARY = 200
+
+# Independent, fixed physics-validation points
+N_VALIDATION_COLLOCATION = 1000
+N_VALIDATION_INITIAL = 200
+N_VALIDATION_BOUNDARY = 200
+
+VALIDATION_COLLOCATION_SEED = RANDOM_SEED + 10000
+VALIDATION_INITIAL_SEED = RANDOM_SEED + 15000
+VALIDATION_BOUNDARY_SEED = RANDOM_SEED + 20000
 
 EPOCHS = 500
 LEARNING_RATE = 0.0001
@@ -92,6 +101,9 @@ ADAPTIVE_CANDIDATES = 2000
 ADAPTIVE_TOP_FRACTION = 0.20
 ADAPTIVE_RESIDUAL_BATCH_SIZE = 256
 
+# Memory-conscious PDE gradient accumulation
+PDE_BATCH_SIZE = 256
+
 
 # --------------------------------------------------
 # REPRODUCIBILITY
@@ -108,12 +120,12 @@ def set_seed(seed=RANDOM_SEED):
 
 
 # --------------------------------------------------
-# PHYSICS DATA PREPARATION
+# PHYSICS TRAINING DATA PREPARATION
 # --------------------------------------------------
 
 def prepare_training_data(device):
 
-    print("\nGenerating collocation points...")
+    print("\nGenerating training collocation points...")
 
     dataframe = generate_collocation_points(
         n_points=N_COLLOCATION,
@@ -163,13 +175,13 @@ def prepare_training_data(device):
             normals.to(device),
         )
 
-    print("Collocation points:", collocation_coordinates.shape)
-    print("Initial points:", initial_coordinates.shape)
+    print("Training collocation points:", collocation_coordinates.shape)
+    print("Training initial points:", initial_coordinates.shape)
 
     for name, (coordinates, normals) in boundaries.items():
 
         print(
-            f"{name} boundary:",
+            f"Training {name} boundary:",
             coordinates.shape,
             normals.shape,
         )
@@ -182,7 +194,102 @@ def prepare_training_data(device):
 
 
 # --------------------------------------------------
-# VALIDATION
+# INDEPENDENT PHYSICS VALIDATION DATA
+# --------------------------------------------------
+
+def prepare_physics_validation_data(device):
+
+    """
+    Generate fixed physics-validation points.
+
+    These points are generated with separate random seeds
+    and are not changed by adaptive training resampling.
+    """
+
+    print("\nGenerating independent physics-validation points...")
+
+    # Independent interior collocation points
+    collocation_dataframe = generate_collocation_points(
+        n_points=N_VALIDATION_COLLOCATION,
+        seed=VALIDATION_COLLOCATION_SEED,
+    )
+
+    validation_collocation = torch.tensor(
+        collocation_dataframe[["x", "y", "z", "t"]].values,
+        dtype=torch.float32,
+        device=device,
+    )
+
+    # Independent initial-condition points
+    initial_dataframe = generate_collocation_points(
+        n_points=N_VALIDATION_INITIAL,
+        seed=VALIDATION_INITIAL_SEED,
+    )
+
+    validation_initial = torch.tensor(
+        initial_dataframe[["x", "y", "z", "t"]].values,
+        dtype=torch.float32,
+        device=device,
+    )
+
+    # Enforce the initial time condition
+    validation_initial[:, 3] = 0.0
+
+    # Independent boundary points
+    validation_boundaries = generate_boundary_points(
+        n_points=N_VALIDATION_BOUNDARY,
+        seed=VALIDATION_BOUNDARY_SEED,
+    )
+
+    required_boundaries = {
+        "gas",
+        "coolant",
+        "root",
+        "tip",
+    }
+
+    if set(validation_boundaries.keys()) != required_boundaries:
+        raise ValueError(
+            "Validation boundary generator must return "
+            "gas, coolant, root and tip."
+        )
+
+    for name in validation_boundaries:
+
+        coordinates, normals = validation_boundaries[name]
+
+        validation_boundaries[name] = (
+            coordinates.to(device),
+            normals.to(device),
+        )
+
+    print(
+        "Validation collocation points:",
+        validation_collocation.shape,
+    )
+
+    print(
+        "Validation initial points:",
+        validation_initial.shape,
+    )
+
+    for name, (coordinates, normals) in validation_boundaries.items():
+
+        print(
+            f"Validation {name} boundary:",
+            coordinates.shape,
+            normals.shape,
+        )
+
+    return (
+        validation_collocation,
+        validation_initial,
+        validation_boundaries,
+    )
+
+
+# --------------------------------------------------
+# SUPERVISED VALIDATION
 # --------------------------------------------------
 
 def calculate_validation_loss(model, X_val, T_val):
@@ -190,8 +297,8 @@ def calculate_validation_loss(model, X_val, T_val):
     """
     Calculate supervised validation MSE.
 
-    Validation observations are not used for
-    backpropagation.
+    No parameter gradients are calculated for
+    supervised validation observations.
     """
 
     model.eval()
@@ -206,6 +313,208 @@ def calculate_validation_loss(model, X_val, T_val):
         )
 
     return validation_loss.item()
+
+
+# --------------------------------------------------
+# PHYSICS-AWARE VALIDATION
+# --------------------------------------------------
+
+def calculate_physics_validation_losses(
+    model,
+    X_val,
+    T_val,
+    validation_collocation,
+    validation_initial,
+    validation_boundaries,
+):
+    """
+    Calculate the complete validation objective:
+
+        validation_total_loss =
+            lambda_data * data_loss
+            + lambda_physics * PDE_loss
+            + lambda_initial * initial_loss
+            + lambda_boundary * boundary_loss
+
+    This function does not call backward() or update
+    model parameters.
+
+    Autograd remains enabled for coordinate derivatives
+    required by the PDE and boundary-condition losses.
+    """
+
+    was_training = model.training
+
+    try:
+
+        model.eval()
+
+        # ----------------------------------------------
+        # 1. SUPERVISED VALIDATION LOSS
+        # ----------------------------------------------
+
+        validation_loss = calculate_validation_loss(
+            model,
+            X_val,
+            T_val,
+        )
+
+        # ----------------------------------------------
+        # 2. PDE VALIDATION LOSS
+        # ----------------------------------------------
+
+        with torch.enable_grad():
+
+            validation_pde_loss = compute_batched_pde_loss(
+                model,
+                validation_collocation,
+                batch_size=PDE_BATCH_SIZE,
+                backward=False,
+            )
+
+            # ------------------------------------------
+            # 3. INITIAL CONDITION VALIDATION LOSS
+            # ------------------------------------------
+
+            validation_initial_loss = (
+                compute_initial_condition_loss(
+                    model,
+                    validation_initial,
+                )
+            )
+
+            # ------------------------------------------
+            # 4. BOUNDARY CONDITION VALIDATION LOSS
+            # ------------------------------------------
+
+            validation_boundary_losses = (
+                compute_boundary_condition_loss(
+
+                    model=model,
+
+                    hot_gas_coordinates=(
+                        validation_boundaries["gas"][0]
+                    ),
+
+                    hot_gas_normals=(
+                        validation_boundaries["gas"][1]
+                    ),
+
+                    coolant_coordinates=(
+                        validation_boundaries["coolant"][0]
+                    ),
+
+                    coolant_normals=(
+                        validation_boundaries["coolant"][1]
+                    ),
+
+                    root_coordinates=(
+                        validation_boundaries["root"][0]
+                    ),
+
+                    tip_coordinates=(
+                        validation_boundaries["tip"][0]
+                    ),
+
+                    tip_normals=(
+                        validation_boundaries["tip"][1]
+                    ),
+
+                    Bi_g=BI_G,
+                    Bi_c=BI_C,
+
+                    T_c_star=T_C_STAR,
+                    T_root_star=T_ROOT_STAR,
+                )
+            )
+
+            validation_boundary_loss = (
+                validation_boundary_losses[
+                    "boundary_condition_loss"
+                ]
+            )
+
+        # ----------------------------------------------
+        # 5. WEIGHTED TOTAL VALIDATION LOSS
+        # ----------------------------------------------
+
+        validation_total_loss = (
+
+            LAMBDA_DATA * validation_loss
+
+            + LAMBDA_PHYSICS * validation_pde_loss.item()
+
+            + LAMBDA_INITIAL * validation_initial_loss.item()
+
+            + LAMBDA_BOUNDARY * validation_boundary_loss.item()
+        )
+
+        validation_metrics = {
+
+            "validation_loss": validation_loss,
+
+            "validation_pde_loss": (
+                validation_pde_loss.item()
+            ),
+
+            "validation_initial_loss": (
+                validation_initial_loss.item()
+            ),
+
+            "validation_boundary_loss": (
+                validation_boundary_loss.item()
+            ),
+
+            "validation_hot_gas_loss": (
+                validation_boundary_losses[
+                    "hot_gas_loss"
+                ].item()
+            ),
+
+            "validation_coolant_loss": (
+                validation_boundary_losses[
+                    "coolant_loss"
+                ].item()
+            ),
+
+            "validation_root_loss": (
+                validation_boundary_losses[
+                    "root_loss"
+                ].item()
+            ),
+
+            "validation_tip_loss": (
+                validation_boundary_losses[
+                    "tip_loss"
+                ].item()
+            ),
+
+            "validation_total_loss": (
+                validation_total_loss
+            ),
+        }
+
+        # ----------------------------------------------
+        # 6. NUMERICAL VALIDATION
+        # ----------------------------------------------
+
+        for name, value in validation_metrics.items():
+
+            if not np.isfinite(value):
+
+                raise RuntimeError(
+                    f"Non-finite {name}: {value}"
+                )
+
+        return validation_metrics
+
+    finally:
+
+        # Restore the model's original mode
+        if was_training:
+            model.train()
+        else:
+            model.eval()
 
 
 # --------------------------------------------------
@@ -238,6 +547,7 @@ def create_checkpoint_metadata(model, epochs_completed):
 
             "epochs": EPOCHS,
             "learning_rate": LEARNING_RATE,
+            "pde_batch_size": PDE_BATCH_SIZE,
 
             "gradient_clip_norm": GRADIENT_CLIP_NORM,
 
@@ -248,13 +558,11 @@ def create_checkpoint_metadata(model, epochs_completed):
             "early_stopping_patience": EARLY_STOPPING_PATIENCE,
             "early_stopping_min_delta": EARLY_STOPPING_MIN_DELTA,
 
-            # Combined PINN loss weights
             "lambda_data": LAMBDA_DATA,
             "lambda_physics": LAMBDA_PHYSICS,
             "lambda_initial": LAMBDA_INITIAL,
             "lambda_boundary": LAMBDA_BOUNDARY,
 
-            # Physical parameters
             "Bi_g": BI_G,
             "Bi_c": BI_C,
 
@@ -262,6 +570,21 @@ def create_checkpoint_metadata(model, epochs_completed):
             "T_root_star": T_ROOT_STAR,
 
             "volumetric_heat_source": VOLUMETRIC_HEAT_SOURCE,
+        },
+
+        "physics_validation": {
+
+            "enabled": True,
+
+            "collocation_points": N_VALIDATION_COLLOCATION,
+            "initial_points": N_VALIDATION_INITIAL,
+            "boundary_points": N_VALIDATION_BOUNDARY,
+
+            "collocation_seed": VALIDATION_COLLOCATION_SEED,
+            "initial_seed": VALIDATION_INITIAL_SEED,
+            "boundary_seed": VALIDATION_BOUNDARY_SEED,
+
+            "selection_metric": "validation_total_loss",
         },
 
         "adaptive_sampling": {
@@ -279,11 +602,25 @@ def create_checkpoint_metadata(model, epochs_completed):
 # TRAINING FUNCTION
 # --------------------------------------------------
 
-def train_pinn():
+def train_pinn(output_dir=None):
+
+    """
+    Train the integrated AeroTwin PINN.
+
+    The output directory can be overridden to preserve
+    previous training experiments.
+    """
 
     set_seed()
 
-    OUTPUT_DIR.mkdir(
+    # Use a separate directory for this experiment
+    output_dir = (
+        Path(output_dir)
+        if output_dir is not None
+        else OUTPUT_DIR
+    )
+
+    output_dir.mkdir(
         parents=True,
         exist_ok=True,
     )
@@ -296,8 +633,10 @@ def train_pinn():
     print("----------------------")
 
     print("Device:", device)
+    print("Output directory:", output_dir)
     print("Maximum epochs:", EPOCHS)
     print("Initial learning rate:", LEARNING_RATE)
+    print("PDE batch size:", PDE_BATCH_SIZE)
 
     print("\nCombined loss weights:")
     print("Data:", LAMBDA_DATA)
@@ -344,7 +683,7 @@ def train_pinn():
     print("Validation observations:", X_val.shape)
 
     # --------------------------------------------------
-    # 3. PREPARE PHYSICS TRAINING POINTS
+    # 3. PREPARE TRAINING PHYSICS POINTS
     # --------------------------------------------------
 
     (
@@ -354,7 +693,17 @@ def train_pinn():
     ) = prepare_training_data(device)
 
     # --------------------------------------------------
-    # 4. OPTIMIZER
+    # 4. PREPARE FIXED PHYSICS VALIDATION POINTS
+    # --------------------------------------------------
+
+    (
+        validation_collocation,
+        validation_initial,
+        validation_boundaries,
+    ) = prepare_physics_validation_data(device)
+
+    # --------------------------------------------------
+    # 5. OPTIMIZER
     # --------------------------------------------------
 
     optimizer = torch.optim.Adam(
@@ -363,7 +712,7 @@ def train_pinn():
     )
 
     # --------------------------------------------------
-    # 5. LEARNING RATE SCHEDULER
+    # 6. LEARNING RATE SCHEDULER
     # --------------------------------------------------
 
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
@@ -378,21 +727,28 @@ def train_pinn():
     history = []
     adaptive_sampling_history = []
 
-    best_loss = float("inf")
-    best_epoch = 0
-    best_state = None
+    # Best training combined loss (recorded separately)
+    best_training_loss = float("inf")
+    best_training_epoch = 0
 
+    # Best physics-aware validation checkpoint
+    best_pinn_validation_total_loss = float("inf")
+    best_pinn_validation_epoch = 0
+    best_pinn_state = None
+
+    # Best supervised validation checkpoint
     best_validation_loss = float("inf")
     best_validation_epoch = 0
     best_validation_state = None
 
+    # Early stopping monitors physics-aware validation
     early_stopping_best = float("inf")
     epochs_without_improvement = 0
 
     epochs_completed = 0
 
     # --------------------------------------------------
-    # 6. TRAINING LOOP
+    # 7. TRAINING LOOP
     # --------------------------------------------------
 
     print("\nStarting integrated PINN training...\n")
@@ -408,7 +764,27 @@ def train_pinn():
         )
 
         # ----------------------------------------------
-        # A. SUPERVISED DATA LOSS
+        # A. BATCHED PDE LOSS AND GRADIENT ACCUMULATION
+        # ----------------------------------------------
+
+        physics_loss = compute_batched_pde_loss(
+            model,
+            collocation_coordinates,
+            batch_size=PDE_BATCH_SIZE,
+            backward=(LAMBDA_PHYSICS != 0.0),
+        )
+
+        # The helper accumulates unweighted PDE gradients.
+        # Apply the configured physics weight to them.
+        if LAMBDA_PHYSICS != 0.0 and LAMBDA_PHYSICS != 1.0:
+
+            for parameter in model.parameters():
+
+                if parameter.grad is not None:
+                    parameter.grad.mul_(LAMBDA_PHYSICS)
+
+        # ----------------------------------------------
+        # B. SUPERVISED DATA LOSS
         # ----------------------------------------------
 
         predicted_training_temperature = (
@@ -418,15 +794,6 @@ def train_pinn():
         data_loss = compute_data_loss(
             predicted_training_temperature,
             T_train,
-        )
-
-        # ----------------------------------------------
-        # B. PDE LOSS
-        # ----------------------------------------------
-
-        physics_loss = compute_pde_loss(
-            model,
-            collocation_coordinates,
         )
 
         # ----------------------------------------------
@@ -469,7 +836,7 @@ def train_pinn():
         ]
 
         # ----------------------------------------------
-        # E. WEIGHTED COMBINED PINN LOSS
+        # E. WEIGHTED COMBINED TRAINING LOSS
         # ----------------------------------------------
 
         losses = compute_combined_loss(
@@ -503,39 +870,59 @@ def train_pinn():
         current_loss = total_loss.item()
 
         # ----------------------------------------------
-        # G. VALIDATION LOSS
+        # G. PHYSICS-AWARE VALIDATION
         # ----------------------------------------------
 
-        validation_loss = calculate_validation_loss(
-            model,
-            X_val,
-            T_val,
+        validation_metrics = calculate_physics_validation_losses(
+
+            model=model,
+
+            X_val=X_val,
+            T_val=T_val,
+
+            validation_collocation=validation_collocation,
+            validation_initial=validation_initial,
+            validation_boundaries=validation_boundaries,
         )
 
-        if not np.isfinite(validation_loss):
+        validation_loss = validation_metrics[
+            "validation_loss"
+        ]
 
-            raise RuntimeError(
-                f"Non-finite validation loss at epoch {epoch}."
+        validation_total_loss = validation_metrics[
+            "validation_total_loss"
+        ]
+
+        # ----------------------------------------------
+        # H. SAVE BEST TRAINING LOSS VALUE
+        # ----------------------------------------------
+
+        if current_loss < best_training_loss:
+
+            best_training_loss = current_loss
+            best_training_epoch = epoch
+
+        # ----------------------------------------------
+        # I. SAVE BEST PHYSICS-AWARE PINN CHECKPOINT
+        # ----------------------------------------------
+
+        if (
+            validation_total_loss
+            < best_pinn_validation_total_loss
+        ):
+
+            best_pinn_validation_total_loss = (
+                validation_total_loss
             )
 
-        # Restore training mode before optimizer update.
-        model.train()
+            best_pinn_validation_epoch = epoch
 
-        # ----------------------------------------------
-        # H. SAVE BEST COMBINED-LOSS MODEL
-        # ----------------------------------------------
-
-        if current_loss < best_loss:
-
-            best_loss = current_loss
-            best_epoch = epoch
-
-            best_state = copy.deepcopy(
+            best_pinn_state = copy.deepcopy(
                 model.state_dict()
             )
 
         # ----------------------------------------------
-        # I. SAVE BEST VALIDATION MODEL
+        # J. SAVE BEST SUPERVISED VALIDATION CHECKPOINT
         # ----------------------------------------------
 
         if validation_loss < best_validation_loss:
@@ -548,11 +935,18 @@ def train_pinn():
             )
 
         # ----------------------------------------------
-        # J. BACKPROPAGATION
+        # K. BACKPROPAGATION AND OPTIMIZATION
         # ----------------------------------------------
 
-        total_loss.backward()
+        # PDE gradients have already been accumulated
+        # through batch-wise backward propagation.
 
+        # Backpropagate the remaining weighted losses.
+        if total_loss.requires_grad:
+
+            total_loss.backward()
+
+        # Clip all accumulated gradients together.
         gradient_norm = torch.nn.utils.clip_grad_norm_(
             model.parameters(),
             max_norm=GRADIENT_CLIP_NORM,
@@ -564,10 +958,11 @@ def train_pinn():
                 f"Non-finite gradient norm at epoch {epoch}."
             )
 
+        # Perform one optimizer update per epoch.
         optimizer.step()
 
         # ----------------------------------------------
-        # K. ADAPTIVE RESIDUAL-GUIDED COLLOCATION
+        # L. ADAPTIVE RESIDUAL-GUIDED COLLOCATION
         # ----------------------------------------------
 
         if (
@@ -590,6 +985,7 @@ def train_pinn():
             )
 
             sampling_statistics["epoch"] = epoch
+
             adaptive_sampling_history.append(
                 sampling_statistics
             )
@@ -605,21 +1001,22 @@ def train_pinn():
             )
 
         # ----------------------------------------------
-        # L. LEARNING RATE SCHEDULER
+        # M. LEARNING RATE SCHEDULER
         # ----------------------------------------------
 
-        scheduler.step(validation_loss)
+        # Monitor the complete physics-aware validation objective.
+        scheduler.step(validation_total_loss)
 
         # ----------------------------------------------
-        # M. EARLY STOPPING
+        # N. EARLY STOPPING
         # ----------------------------------------------
 
         if (
-            validation_loss
+            validation_total_loss
             < early_stopping_best - EARLY_STOPPING_MIN_DELTA
         ):
 
-            early_stopping_best = validation_loss
+            early_stopping_best = validation_total_loss
             epochs_without_improvement = 0
 
         else:
@@ -627,7 +1024,7 @@ def train_pinn():
             epochs_without_improvement += 1
 
         # ----------------------------------------------
-        # N. RECORD TRAINING HISTORY
+        # O. RECORD TRAINING AND VALIDATION HISTORY
         # ----------------------------------------------
 
         record = {
@@ -641,8 +1038,37 @@ def train_pinn():
 
             "physics_loss": physics_loss.item(),
             "initial_loss": initial_loss.item(),
-
             "boundary_loss": boundary_loss.item(),
+
+            "validation_pde_loss": (
+                validation_metrics["validation_pde_loss"]
+            ),
+
+            "validation_initial_loss": (
+                validation_metrics["validation_initial_loss"]
+            ),
+
+            "validation_boundary_loss": (
+                validation_metrics["validation_boundary_loss"]
+            ),
+
+            "validation_total_loss": validation_total_loss,
+
+            "validation_hot_gas_loss": (
+                validation_metrics["validation_hot_gas_loss"]
+            ),
+
+            "validation_coolant_loss": (
+                validation_metrics["validation_coolant_loss"]
+            ),
+
+            "validation_root_loss": (
+                validation_metrics["validation_root_loss"]
+            ),
+
+            "validation_tip_loss": (
+                validation_metrics["validation_tip_loss"]
+            ),
 
             "hot_gas_loss": (
                 boundary_losses["hot_gas_loss"].item()
@@ -660,7 +1086,6 @@ def train_pinn():
                 boundary_losses["tip_loss"].item()
             ),
 
-            # Individual weighted contributions
             "weighted_data_loss": (
                 LAMBDA_DATA * data_loss.item()
             ),
@@ -677,6 +1102,25 @@ def train_pinn():
                 LAMBDA_BOUNDARY * boundary_loss.item()
             ),
 
+            "weighted_validation_data_loss": (
+                LAMBDA_DATA * validation_loss
+            ),
+
+            "weighted_validation_pde_loss": (
+                LAMBDA_PHYSICS
+                * validation_metrics["validation_pde_loss"]
+            ),
+
+            "weighted_validation_initial_loss": (
+                LAMBDA_INITIAL
+                * validation_metrics["validation_initial_loss"]
+            ),
+
+            "weighted_validation_boundary_loss": (
+                LAMBDA_BOUNDARY
+                * validation_metrics["validation_boundary_loss"]
+            ),
+
             "gradient_norm": gradient_norm.item(),
 
             "learning_rate": current_learning_rate,
@@ -690,12 +1134,15 @@ def train_pinn():
 
             print(
                 f"Epoch [{epoch}/{EPOCHS}] "
-                f"Total: {current_loss:.8f} | "
-                f"Data: {data_loss.item():.8f} | "
-                f"Val: {validation_loss:.8f} | "
-                f"PDE: {physics_loss.item():.8f} | "
-                f"IC: {initial_loss.item():.8f} | "
-                f"BC: {boundary_loss.item():.8f} | "
+                f"Train: {current_loss:.8f} | "
+                f"Val Data: {validation_loss:.8f} | "
+                f"Val Total: {validation_total_loss:.8f} | "
+                f"Val PDE: "
+                f"{validation_metrics['validation_pde_loss']:.8f} | "
+                f"Val IC: "
+                f"{validation_metrics['validation_initial_loss']:.8f} | "
+                f"Val BC: "
+                f"{validation_metrics['validation_boundary_loss']:.8f} | "
                 f"Grad: {gradient_norm.item():.6g} | "
                 f"LR: {current_learning_rate:.6g}"
             )
@@ -713,23 +1160,23 @@ def train_pinn():
             break
 
     # --------------------------------------------------
-    # 7. VALIDATE CHECKPOINTS
+    # 8. VALIDATE CHECKPOINT AVAILABILITY
     # --------------------------------------------------
 
-    if best_state is None:
+    if best_pinn_state is None:
 
         raise RuntimeError(
-            "Training did not produce a valid PINN checkpoint."
+            "Training did not produce a valid physics-aware PINN checkpoint."
         )
 
     if best_validation_state is None:
 
         raise RuntimeError(
-            "Training did not produce a validation checkpoint."
+            "Training did not produce a supervised validation checkpoint."
         )
 
     # --------------------------------------------------
-    # 8. CHECKPOINT METADATA
+    # 9. CHECKPOINT METADATA
     # --------------------------------------------------
 
     checkpoint_metadata = create_checkpoint_metadata(
@@ -738,23 +1185,29 @@ def train_pinn():
     )
 
     # --------------------------------------------------
-    # 9. SAVE BEST COMBINED PINN CHECKPOINT
+    # 10. SAVE BEST PHYSICS-AWARE PINN CHECKPOINT
     # --------------------------------------------------
 
     checkpoint_path = (
-        OUTPUT_DIR / "best_pinn_model.pth"
+        output_dir / "best_pinn_model.pth"
     )
 
     pinn_checkpoint = {
 
         **checkpoint_metadata,
 
-        "model_state_dict": best_state,
+        "model_state_dict": best_pinn_state,
 
-        "best_epoch": best_epoch,
-        "best_loss": best_loss,
+        "best_epoch": best_pinn_validation_epoch,
 
-        "best_selection_metric": "combined_training_loss",
+        "best_validation_total_loss": (
+            best_pinn_validation_total_loss
+        ),
+
+        "best_selection_metric": "validation_total_loss",
+
+        "best_training_epoch": best_training_epoch,
+        "best_training_loss": best_training_loss,
 
         "best_validation_epoch": best_validation_epoch,
         "best_validation_loss": best_validation_loss,
@@ -766,11 +1219,11 @@ def train_pinn():
     )
 
     # --------------------------------------------------
-    # 10. SAVE BEST VALIDATION CHECKPOINT
+    # 11. SAVE BEST SUPERVISED VALIDATION CHECKPOINT
     # --------------------------------------------------
 
     validation_checkpoint_path = (
-        OUTPUT_DIR / "best_validation_model.pth"
+        output_dir / "best_validation_model.pth"
     )
 
     validation_checkpoint = {
@@ -794,27 +1247,33 @@ def train_pinn():
     )
 
     # --------------------------------------------------
-    # 11. RESTORE BEST COMBINED PINN MODEL
+    # 12. RE-EVALUATE BEST PINN CHECKPOINT
     # --------------------------------------------------
 
-    model.load_state_dict(best_state)
+    model.load_state_dict(best_pinn_state)
 
-    combined_checkpoint_validation_loss = (
-        calculate_validation_loss(
-            model,
-            X_val,
-            T_val,
+    best_pinn_validation_metrics = (
+        calculate_physics_validation_losses(
+
+            model=model,
+
+            X_val=X_val,
+            T_val=T_val,
+
+            validation_collocation=validation_collocation,
+            validation_initial=validation_initial,
+            validation_boundaries=validation_boundaries,
         )
     )
 
     # --------------------------------------------------
-    # 12. SAVE TRAINING HISTORY
+    # 13. SAVE TRAINING HISTORY
     # --------------------------------------------------
 
     history_dataframe = pd.DataFrame(history)
 
     history_path = (
-        OUTPUT_DIR / "training_history.csv"
+        output_dir / "training_history.csv"
     )
 
     history_dataframe.to_csv(
@@ -823,7 +1282,7 @@ def train_pinn():
     )
 
     adaptive_history_path = (
-        OUTPUT_DIR / "adaptive_sampling_history.csv"
+        output_dir / "adaptive_sampling_history.csv"
     )
 
     adaptive_history_dataframe = pd.DataFrame(
@@ -848,21 +1307,21 @@ def train_pinn():
     )
 
     # --------------------------------------------------
-    # 13. PLOT TRAINING LOSSES
+    # 14. PLOT TRAINING AND VALIDATION LOSSES
     # --------------------------------------------------
 
-    plt.figure(figsize=(11, 6))
+    plt.figure(figsize=(12, 7))
 
     plt.plot(
         history_dataframe["epoch"],
         history_dataframe["total_loss"],
-        label="Total Loss",
+        label="Training Total Loss",
     )
 
     plt.plot(
         history_dataframe["epoch"],
         history_dataframe["data_loss"],
-        label="Data Loss",
+        label="Training Data Loss",
     )
 
     plt.plot(
@@ -873,27 +1332,39 @@ def train_pinn():
 
     plt.plot(
         history_dataframe["epoch"],
+        history_dataframe["validation_total_loss"],
+        label="Physics-Aware Validation Total Loss",
+    )
+
+    plt.plot(
+        history_dataframe["epoch"],
         history_dataframe["physics_loss"],
-        label="PDE Loss",
+        label="Training PDE Loss",
+    )
+
+    plt.plot(
+        history_dataframe["epoch"],
+        history_dataframe["validation_pde_loss"],
+        label="Validation PDE Loss",
     )
 
     plt.plot(
         history_dataframe["epoch"],
         history_dataframe["initial_loss"],
-        label="Initial Condition Loss",
+        label="Training Initial Condition Loss",
     )
 
     plt.plot(
         history_dataframe["epoch"],
         history_dataframe["boundary_loss"],
-        label="Boundary Condition Loss",
+        label="Training Boundary Condition Loss",
     )
 
     plt.xlabel("Epoch")
     plt.ylabel("Loss")
 
     plt.title(
-        "AeroTwin Integrated PINN Training"
+        "AeroTwin PINN Training and Physics-Aware Validation"
     )
 
     plt.legend()
@@ -901,7 +1372,7 @@ def train_pinn():
     plt.tight_layout()
 
     plot_path = (
-        OUTPUT_DIR / "training_loss.png"
+        output_dir / "training_loss.png"
     )
 
     plt.savefig(
@@ -912,7 +1383,7 @@ def train_pinn():
     plt.close()
 
     # --------------------------------------------------
-    # 14. TRAINING SUMMARY
+    # 15. TRAINING SUMMARY
     # --------------------------------------------------
 
     print("\nPINN TRAINING COMPLETED")
@@ -920,20 +1391,39 @@ def train_pinn():
 
     print("Epochs completed:", epochs_completed)
 
-    print("\nBest combined PINN checkpoint:")
-
-    print("Best combined-loss epoch:", best_epoch)
-    print("Best combined training loss:", best_loss)
+    print("\nBest physics-aware PINN checkpoint:")
 
     print(
-        "Validation loss of combined checkpoint:",
-        combined_checkpoint_validation_loss,
+        "Best PINN epoch:",
+        best_pinn_validation_epoch,
+    )
+
+    print(
+        "Best validation total loss:",
+        best_pinn_validation_total_loss,
+    )
+
+    print(
+        "Re-evaluated validation total loss:",
+        best_pinn_validation_metrics["validation_total_loss"],
     )
 
     print("\nBest supervised validation checkpoint:")
 
-    print("Best validation epoch:", best_validation_epoch)
-    print("Best validation loss:", best_validation_loss)
+    print(
+        "Best supervised validation epoch:",
+        best_validation_epoch,
+    )
+
+    print(
+        "Best supervised validation loss:",
+        best_validation_loss,
+    )
+
+    print("\nBest training combined loss:")
+
+    print("Best training epoch:", best_training_epoch)
+    print("Best training loss:", best_training_loss)
 
     print("\nGenerated files:")
 

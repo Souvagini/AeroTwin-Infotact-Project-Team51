@@ -1,0 +1,3 @@
+epoch,candidate_count,existing_point_count,requested_new_points,added_unique_points,high_residual_pool_size,mean_candidate_residual,max_candidate_residual,mean_selected_residual,selection_threshold
+50,2000,1000,250,250,400,0.4168091118335724,6.997880458831787,2.0819931030273438,0.3358822762966156
+100,2000,1250,250,250,400,0.34883204102516174,6.523993492126465,1.6728228330612183,0.31426092982292175
