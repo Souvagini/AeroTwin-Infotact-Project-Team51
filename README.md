@@ -1,32 +1,73 @@
-# AeroTwin – Infotact Project Team 51
+# AeroTwin – PINN-Based Digital Twin for Gas Turbine Blade Thermal Analysis
 
 ## Project Overview
 
-AeroTwin is a team-based project developed as part of the Infotact Solutions Data Science and Machine Learning Internship.
+AeroTwin is a Physics-Informed Neural Network (PINN)-based Digital Twin project focused on predicting transient temperature distribution in gas turbine blades using heat conduction physics and deep learning.
 
-The project aims to explore and implement an AI/ML-based digital twin solution for an aerospace-related application.
+The project aims to integrate governing thermal equations with neural networks to develop an accurate and physics-consistent thermal prediction model.
 
-## Project Information
+## Objectives
 
-- **Organization:** Infotact Solutions
-- **Team:** 51
-- **Batch:** 24
-- **Domain:** Data Science and Machine Learning
-- **Project:** AeroTwin
-- **Team Size:** 4 Members
+- Develop 2D and 3D transient heat conduction models.
+- Formulate PDE residuals for PINN implementation.
+- Derive spatial and temporal temperature derivatives.
+- Define initial and boundary conditions.
+- Develop physics-based loss functions.
+- Build a foundation for a thermal Digital Twin.
+
+## Baseline Physical Parameters
+
+| Parameter | Value |
+|---|---:|
+| Thermal Conductivity | 11 W/(m·K) |
+| Density | 8190 kg/m³ |
+| Specific Heat | 435 J/(kg·K) |
+| Reference Temperature | 300 K |
+| Hot Gas Temperature | 1200 K |
+| Coolant Temperature | 480 K |
+| Thermal Diffusivity | 3.087589294 × 10⁻⁶ m²/s |
+
+## Methodology
+
+1. Mathematical modelling of transient heat conduction.
+2. Formulation of 2D and 3D heat equations.
+3. PINN PDE residual derivation.
+4. Initial and boundary-condition formulation.
+5. Physics-based loss-function development.
+6. Future PINN implementation and validation.
 
 ## Technology Stack
 
-The technology stack and implementation details will be finalized and documented as the project progresses.
+- Python
+- PyTorch / TensorFlow
+- NumPy
+- SciPy
+- Matplotlib
+- Jupyter Notebook
 
-## Team Contributions
+## Project Progress
 
-This repository is maintained collaboratively by four team members. Each member will work on an individual development branch, with reviewed contributions integrated into the `main` branch.
+**Completed:**
+- Governing heat equation derivation.
+- 2D and 3D PDE formulation.
+- Temperature derivative formulation.
+- Initial and boundary conditions.
+- PINN physics-loss formulation.
 
-## Project Structure
+**Upcoming:**
+- PINN architecture development.
+- Model implementation and training.
+- Temperature visualization.
+- Model validation and Digital Twin development.
 
-The project structure, source code, documentation, and implementation details will be updated progressively.
+## Documentation
 
-## Development Status
+The repository includes the mathematical formulation document covering PDE residuals, temperature derivatives, initial and boundary conditions, and PINN loss functions.
 
-Project setup and repository initialization are in progress.
+## Project Domain
+
+Scientific Machine Learning | Heat Transfer | Physics-Informed Neural Networks | Digital Twin Technology
+
+---
+
+*This project is under development.*
