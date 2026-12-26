@@ -1,15 +1,19 @@
-"""
+﻿"""
 Inverse PINN modules for AeroTwin.
 
-This package contains components for estimating unknown
-physical parameters using sensor observations and
-physics-informed neural networks.
+Provides trainable thermal parameters, inverse model
+architecture, and inverse physics components.
 """
 
 from scientific_ml.pinn.inverse.parameters import (
     InverseThermalParameters,
 )
 
+from scientific_ml.pinn.inverse.model import (
+    InversePINNModel,
+)
+
 __all__ = [
     "InverseThermalParameters",
+    "InversePINNModel",
 ]
