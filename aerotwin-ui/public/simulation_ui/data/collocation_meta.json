@@ -1,0 +1,50 @@
+{
+  "description": "Random collocation points, uniform in the blade volume (rejection sampling).",
+  "mesh_file": "data/blade.obj",
+  "seed": 0,
+  "n_points": 10000,
+  "samples_tried": 80000,
+  "acceptance_rate": 0.1311375,
+  "bbox_min": [
+    -0.6,
+    -1.5,
+    -0.20526878
+  ],
+  "bbox_max": [
+    0.6,
+    1.5,
+    0.31894291
+  ],
+  "L_ref": 3.0,
+  "normalisation": "xn = (x - bbox_min) / L_ref   (same L_ref for x, y, z)",
+  "normalised_ranges": {
+    "min": [
+      0.0036516405392634046,
+      3.0084393297213907e-05,
+      0.004472219401307219
+    ],
+    "max": [
+      0.388441261387515,
+      0.9999638371526066,
+      0.17402186649206955
+    ]
+  },
+  "checks": {
+    "n_points": 10000,
+    "all_finite": true,
+    "all_inside_mesh": true,
+    "all_inside_bbox": true,
+    "duplicates": 0,
+    "mesh_watertight": true,
+    "mesh_volume": 0.2436317898639707,
+    "monte_carlo_volume": 0.24747771779054997,
+    "volume_rel_error": 0.015785821418159835,
+    "volume_tolerance_4sigma": 0.0372851176744824,
+    "volume_check_passed": true,
+    "share_of_points_by_span_third_root_mid_tip": [
+      0.4448,
+      0.3335,
+      0.2217
+    ]
+  }
+}
