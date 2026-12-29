@@ -85,6 +85,31 @@ export default function App() {
     const [bladeOpacity, setBladeOpacity] = useState(0.15);
     const [pointSize, setPointSize] = useState(0.03);
     const [time, setTime] = useState(0); // simulation time in seconds, 0 to T_END
+    const [playing, setPlaying] = useState(false);
+
+    // Playback: while playing, move time forward by the real time that passed (1 s = 1 s).
+    useEffect(() => {
+        if (!playing) return;
+        let last = performance.now();
+        let id;
+        const tick = (now) => {
+            const dt = Math.max(0, (now - last) / 1000); // never go backwards
+            last = now;
+            let done = false;
+            setTime((t) => {
+                const next = t + dt;
+                if (next >= T_END) { done = true; return T_END; }
+                return next;
+            });
+            if (done) setPlaying(false);
+            else id = requestAnimationFrame(tick);
+        };
+        id = requestAnimationFrame(tick);
+        return () => cancelAnimationFrame(id);
+    }, [playing]);
+
+    const play = () => { if (time >= T_END) setTime(0); setPlaying(true); };
+    const reset = () => { setPlaying(false); setTime(0); };
 
     useEffect(() => {
         loadPoints("/collocation_points.csv").then(setPositions).catch((e) => setError(e.message));
@@ -133,6 +158,17 @@ export default function App() {
                     <input type="range" min="0" max={T_END} step="0.1" value={time}
                            onChange={(e) => setTime(Number(e.target.value))} data-testid="time" />
                 </label>
+                <div style={{ display: "flex", gap: 6 }}>
+                    <button onClick={play} disabled={playing} data-testid="play">Play</button>
+                    <button onClick={() => setPlaying(false)} disabled={!playing} data-testid="pause">Pause</button>
+                    <button onClick={reset} data-testid="reset">Reset</button>
+                </div>
+                <div style={{ height: 10, borderRadius: 4,
+                    background: "linear-gradient(to right,#2c3fb0,#2fb4d8,#f2e04a,#d7191c)" }} />
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+                    <span>cold</span><span>hot</span>
+                </div>
+                <span style={{ fontSize: 12, color: "#f2c94c" }}>Stand-in temperatures, not PINN output</span>
                 <label>
                     Blade opacity{" "}
                     <input type="range" min="0.05" max="1" step="0.05" value={bladeOpacity}
