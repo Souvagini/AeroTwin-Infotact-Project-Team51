@@ -2,133 +2,149 @@ import { Suspense, useEffect, useMemo, useState } from "react";
 import { Canvas } from "@react-three/fiber";
 import { OrbitControls, useGLTF } from "@react-three/drei";
 import * as THREE from "three";
+import { T_END, getBounds, getTemperatures, temperaturesToColors } from "./temperature.js";
 
 // ---- 1. Read the collocation points -------------------------------------------------------
 // The Python script writes collocation_points.csv with the columns  index,x,y,z,xn,yn,zn.
 // We need the x, y, z columns (the blade's own coordinates, so they line up with the mesh).
 // Three.js wants one flat array: [x0, y0, z0, x1, y1, z1, ...]
 async function loadPoints(url) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Could not load ${url} (HTTP ${res.status})`);
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`Could not load ${url} (HTTP ${res.status})`);
 
-  const lines = (await res.text()).trim().split("\n");
-  const header = lines[0].trim().split(",");
-  const [ix, iy, iz] = ["x", "y", "z"].map((name) => header.indexOf(name));
-  if (ix < 0 || iy < 0 || iz < 0) throw new Error("CSV needs columns named x, y and z");
+    const lines = (await res.text()).trim().split("\n");
+    const header = lines[0].trim().split(",");
+    const [ix, iy, iz] = ["x", "y", "z"].map((name) => header.indexOf(name));
+    if (ix < 0 || iy < 0 || iz < 0) throw new Error("CSV needs columns named x, y and z");
 
-  const positions = new Float32Array((lines.length - 1) * 3);
-  for (let i = 1; i < lines.length; i++) {
-    const cols = lines[i].split(",");
-    positions[(i - 1) * 3] = Number(cols[ix]);
-    positions[(i - 1) * 3 + 1] = Number(cols[iy]);
-    positions[(i - 1) * 3 + 2] = Number(cols[iz]);
-  }
-  if (positions.some(Number.isNaN)) throw new Error("CSV contains a value that is not a number");
-  return positions;
+    const positions = new Float32Array((lines.length - 1) * 3);
+    for (let i = 1; i < lines.length; i++) {
+        const cols = lines[i].split(",");
+        positions[(i - 1) * 3] = Number(cols[ix]);
+        positions[(i - 1) * 3 + 1] = Number(cols[iy]);
+        positions[(i - 1) * 3 + 2] = Number(cols[iz]);
+    }
+    if (positions.some(Number.isNaN)) throw new Error("CSV contains a value that is not a number");
+    return positions;
 }
 
 // ---- 2. The blade (loaded from the mesh file) ---------------------------------------------
 // Same mesh the points were generated inside, so the two always match.
 // Translucent, so we can see the points that sit inside it.
 function Blade({ opacity }) {
-  const gltf = useGLTF("/blade.glb");
+    const gltf = useGLTF("/blade.glb");
 
-  const geometry = useMemo(() => {
-    let found = null;
-    gltf.scene.traverse((obj) => {
-      if (obj.isMesh && !found) found = obj.geometry;
-    });
-    if (!found) throw new Error("blade.glb contains no mesh");
-    found.computeVertexNormals(); // so light shades the surface properly
-    return found;
-  }, [gltf]);
+    const geometry = useMemo(() => {
+        let found = null;
+        gltf.scene.traverse((obj) => {
+            if (obj.isMesh && !found) found = obj.geometry;
+        });
+        if (!found) throw new Error("blade.glb contains no mesh");
+        found.computeVertexNormals(); // so light shades the surface properly
+        return found;
+    }, [gltf]);
 
-  return (
-      <mesh geometry={geometry}>
-        <meshStandardMaterial
-            color="#9aa4ad"
-            metalness={0.2}
-            roughness={0.5}
-            transparent
-            opacity={opacity}
-            depthWrite={false} // translucent surfaces should not hide what is behind them
-            side={THREE.DoubleSide}
-        />
-      </mesh>
-  );
+    return (
+        <mesh geometry={geometry}>
+            <meshStandardMaterial
+                color="#9aa4ad"
+                metalness={0.2}
+                roughness={0.5}
+                transparent
+                opacity={opacity}
+                depthWrite={false} // translucent surfaces should not hide what is behind them
+                side={THREE.DoubleSide}
+            />
+        </mesh>
+    );
 }
 
 // ---- 3. The collocation points ------------------------------------------------------------
 // <points> draws one dot per vertex. We give it the flat array from loadPoints().
-function CollocationPoints({ positions, size }) {
-  return (
-      // renderOrder={1} + transparent: draw the points AFTER the translucent blade, so the blade
-      // does not wash them out. Without this the points look dull behind the blade's surface.
-      <points renderOrder={1}>
-        <bufferGeometry>
-          <bufferAttribute attach="attributes-position" args={[positions, 3]} />
-        </bufferGeometry>
-        <pointsMaterial color="#ffb000" size={size} sizeAttenuation transparent depthWrite={false} />
-      </points>
-  );
+function CollocationPoints({ positions, colors, size }) {
+    return (
+        // renderOrder={1} + transparent: draw the points AFTER the translucent blade, so the blade
+        // does not wash them out. Without this the points look dull behind the blade's surface.
+        <points renderOrder={1}>
+            <bufferGeometry>
+                <bufferAttribute attach="attributes-position" args={[positions, 3]} />
+                {/* one colour per point = the heatmap; new array each time t changes */}
+                <bufferAttribute attach="attributes-color" args={[colors, 3]} />
+            </bufferGeometry>
+            <pointsMaterial vertexColors size={size} sizeAttenuation transparent depthWrite={false} />
+        </points>
+    );
 }
 
 // ---- 4. The page --------------------------------------------------------------------------
 export default function App() {
-  const [positions, setPositions] = useState(null);
-  const [error, setError] = useState(null);
-  const [showBlade, setShowBlade] = useState(true);
-  const [showPoints, setShowPoints] = useState(true);
-  const [bladeOpacity, setBladeOpacity] = useState(0.3);
-  const [pointSize, setPointSize] = useState(0.02);
+    const [positions, setPositions] = useState(null);
+    const [error, setError] = useState(null);
+    const [showBlade, setShowBlade] = useState(true);
+    const [showPoints, setShowPoints] = useState(true);
+    const [bladeOpacity, setBladeOpacity] = useState(0.15);
+    const [pointSize, setPointSize] = useState(0.03);
+    const [time, setTime] = useState(0); // simulation time in seconds, 0 to T_END
 
-  useEffect(() => {
-    loadPoints("/collocation_points.csv").then(setPositions).catch((e) => setError(e.message));
-  }, []);
+    useEffect(() => {
+        loadPoints("/collocation_points.csv").then(setPositions).catch((e) => setError(e.message));
+    }, []);
 
-  const status = error
-      ? `Error: ${error}`
-      : positions
-          ? `${(positions.length / 3).toLocaleString()} collocation points`
-          : "Loading points...";
+    // Whenever the points or the time change: temperature per point -> colour per point.
+    const bounds = useMemo(() => (positions ? getBounds(positions) : null), [positions]);
+    const colors = useMemo(
+        () => (positions ? temperaturesToColors(getTemperatures(positions, time, bounds)) : null),
+        [positions, bounds, time],
+    );
 
-  return (
-      <div style={{ position: "relative", width: "100%", height: "100%" }}>
-        <Canvas camera={{ position: [0, 0, 5], fov: 45 }}>
-          <ambientLight intensity={0.6} />
-          <directionalLight position={[3, 4, 5]} intensity={2} />
-          <directionalLight position={[-3, 2, -5]} intensity={1.5} />
-          <Suspense fallback={null}>{showBlade && <Blade opacity={bladeOpacity} />}</Suspense>
-          {showPoints && positions && <CollocationPoints positions={positions} size={pointSize} />}
-          <OrbitControls />
-        </Canvas>
+    const status = error
+        ? `Error: ${error}`
+        : positions
+            ? `${(positions.length / 3).toLocaleString()} collocation points`
+            : "Loading points...";
 
-        <div
-            style={{
-              position: "absolute", top: 12, left: 12, padding: "10px 14px",
-              background: "rgba(20,20,24,0.85)", color: "#eee", borderRadius: 8,
-              font: "14px system-ui, sans-serif", display: "grid", gap: 6,
-            }}
-        >
-          <strong>AeroTwin: collocation points</strong>
-          <label>
-            <input type="checkbox" checked={showBlade} onChange={(e) => setShowBlade(e.target.checked)} /> Blade
-          </label>
-          <label>
-            <input type="checkbox" checked={showPoints} onChange={(e) => setShowPoints(e.target.checked)} /> Points
-          </label>
-          <label>
-            Blade opacity{" "}
-            <input type="range" min="0.05" max="1" step="0.05" value={bladeOpacity}
-                   onChange={(e) => setBladeOpacity(Number(e.target.value))} />
-          </label>
-          <label>
-            Point size{" "}
-            <input type="range" min="0.005" max="0.06" step="0.005" value={pointSize}
-                   onChange={(e) => setPointSize(Number(e.target.value))} />
-          </label>
-          <span data-testid="status">{status}</span>
+    return (
+        <div style={{ position: "relative", width: "100%", height: "100%" }}>
+            <Canvas camera={{ position: [0, 0, 5], fov: 45 }}>
+                <ambientLight intensity={0.6} />
+                <directionalLight position={[3, 4, 5]} intensity={2} />
+                <directionalLight position={[-3, 2, -5]} intensity={1.5} />
+                <Suspense fallback={null}>{showBlade && <Blade opacity={bladeOpacity} />}</Suspense>
+                {showPoints && positions && <CollocationPoints positions={positions} colors={colors} size={pointSize} />}
+                <OrbitControls />
+            </Canvas>
+
+            <div
+                style={{
+                    position: "absolute", top: 12, left: 12, padding: "10px 14px",
+                    background: "rgba(20,20,24,0.85)", color: "#eee", borderRadius: 8,
+                    font: "14px system-ui, sans-serif", display: "grid", gap: 6,
+                }}
+            >
+                <strong>AeroTwin: heat over time</strong>
+                <label>
+                    <input type="checkbox" checked={showBlade} onChange={(e) => setShowBlade(e.target.checked)} /> Blade
+                </label>
+                <label>
+                    <input type="checkbox" checked={showPoints} onChange={(e) => setShowPoints(e.target.checked)} /> Points
+                </label>
+                <label>
+                    Time: {time.toFixed(1)} s{" "}
+                    <input type="range" min="0" max={T_END} step="0.1" value={time}
+                           onChange={(e) => setTime(Number(e.target.value))} data-testid="time" />
+                </label>
+                <label>
+                    Blade opacity{" "}
+                    <input type="range" min="0.05" max="1" step="0.05" value={bladeOpacity}
+                           onChange={(e) => setBladeOpacity(Number(e.target.value))} />
+                </label>
+                <label>
+                    Point size{" "}
+                    <input type="range" min="0.005" max="0.06" step="0.005" value={pointSize}
+                           onChange={(e) => setPointSize(Number(e.target.value))} />
+                </label>
+                <span data-testid="status">{status}</span>
+            </div>
         </div>
-      </div>
-  );
+    );
 }
