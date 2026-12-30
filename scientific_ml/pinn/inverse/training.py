@@ -84,7 +84,10 @@ def train_inverse_pinn(
         "Bi_g": [],
         "Bi_c": [],
         "gradient_norm": [],
+        "conductivity_gradient": [],
         "collocation_points": [],
+        "thermal_conductivity": [],
+        "learning_rate": [],
     }
 
     best_loss = float("inf")
@@ -118,6 +121,20 @@ def train_inverse_pinn(
 
         total_loss.backward()
 
+        # Capture the conductivity gradient before the optimizer update.
+        conductivity_parameter = (
+    model.thermal_parameters.log_thermal_conductivity
+)
+        conductivity_gradient = conductivity_parameter.grad
+
+        if conductivity_gradient is not None:
+            conductivity_gradient_value = float(
+                conductivity_gradient.detach().item()
+            )
+        else:
+            conductivity_gradient_value = 0.0
+
+        # Capture the combined gradient norm and clip gradients.
         gradient_norm = torch.nn.utils.clip_grad_norm_(
             model.parameters(),
             max_norm=gradient_clip_norm,
@@ -127,28 +144,54 @@ def train_inverse_pinn(
 
         current_loss = total_loss.detach().item()
 
+        # Record training metrics.
         history["total_loss"].append(current_loss)
+
         history["data_loss"].append(
             losses["data_loss"].detach().item()
         )
+
         history["physics_loss"].append(
             losses["physics_loss"].detach().item()
         )
+
         history["initial_condition_loss"].append(
             losses["initial_condition_loss"].detach().item()
         )
+
         history["boundary_condition_loss"].append(
             losses["boundary_condition_loss"].detach().item()
         )
-        history["Bi_g"].append(losses["Bi_g"].detach().item())
-        history["Bi_c"].append(losses["Bi_c"].detach().item())
+
+        history["Bi_g"].append(
+            losses["Bi_g"].detach().item()
+        )
+
+        history["Bi_c"].append(
+            losses["Bi_c"].detach().item()
+        )
+
         history["gradient_norm"].append(
             float(gradient_norm.detach().item())
         )
+
+        history["conductivity_gradient"].append(
+            conductivity_gradient_value
+        )
+
         history["collocation_points"].append(
             len(collocation_coordinates)
         )
 
+        history["thermal_conductivity"].append(
+            model.thermal_parameters.thermal_conductivity.detach().item()
+        )
+
+        history["learning_rate"].append(
+            optimizer.param_groups[0]["lr"]
+        )
+
+        # Track the best training state.
         if current_loss < best_loss - early_stopping_min_delta:
             best_loss = current_loss
             best_epoch = epoch + 1
@@ -157,6 +200,7 @@ def train_inverse_pinn(
         else:
             patience_counter += 1
 
+        # Adaptive collocation sampling.
         if (
             adaptive_sampling_enabled
             and (epoch + 1) % adaptive_resampling_interval == 0
@@ -182,8 +226,10 @@ def train_inverse_pinn(
             print(
                 f"Epoch {epoch + 1}/{epochs} | "
                 f"Loss: {current_loss:.6f} | "
-                f"Bi_g: {history['Bi_g'][-1]:.6f} | "
-                f"Bi_c: {history['Bi_c'][-1]:.6f}"
+                f"Conductivity: "
+                f"{history['thermal_conductivity'][-1]:.6f} | "
+                f"Conductivity gradient: "
+                f"{conductivity_gradient_value:.6e}"
             )
 
         if patience_counter >= early_stopping_patience:
@@ -193,6 +239,7 @@ def train_inverse_pinn(
             )
             break
 
+    # Restore the best model state.
     if best_state is not None:
         model.load_state_dict(best_state)
 
