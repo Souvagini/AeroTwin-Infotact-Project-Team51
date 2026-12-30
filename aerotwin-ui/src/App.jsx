@@ -2,7 +2,9 @@ import { Suspense, useEffect, useMemo, useState } from "react";
 import { Canvas } from "@react-three/fiber";
 import { OrbitControls, useGLTF } from "@react-three/drei";
 import * as THREE from "three";
-import { T_END, getBounds, getTemperatures, temperaturesToColors } from "./temperature.js";
+import {
+    T_END, getBounds, getTemperatures, temperaturesToColors, loadTemperatureFrames, frameAt,
+} from "./temperature.js";
 
 // ---- 1. Read the collocation points -------------------------------------------------------
 // The Python script writes collocation_points.csv with the columns  index,x,y,z,xn,yn,zn.
@@ -86,6 +88,7 @@ export default function App() {
     const [pointSize, setPointSize] = useState(0.03);
     const [time, setTime] = useState(0); // simulation time in seconds, 0 to T_END
     const [playing, setPlaying] = useState(false);
+    const [real, setReal] = useState(null); // real predictions from public/temperatures.json, if present
 
     // Playback: while playing, move time forward by the real time that passed (1 s = 1 s).
     useEffect(() => {
@@ -115,12 +118,21 @@ export default function App() {
         loadPoints("/collocation_points.csv").then(setPositions).catch((e) => setError(e.message));
     }, []);
 
+    // Once the points are loaded, look for real predictions (silently falls back to the stand-in).
+    useEffect(() => {
+        if (!positions) return;
+        loadTemperatureFrames("/temperatures.json", positions.length / 3)
+            .then(setReal)
+            .catch((e) => setError(e.message));
+    }, [positions]);
+
     // Whenever the points or the time change: temperature per point -> colour per point.
     const bounds = useMemo(() => (positions ? getBounds(positions) : null), [positions]);
-    const colors = useMemo(
-        () => (positions ? temperaturesToColors(getTemperatures(positions, time, bounds)) : null),
-        [positions, bounds, time],
-    );
+    const colors = useMemo(() => {
+        if (!positions) return null;
+        const temps = real ? frameAt(real, time) : getTemperatures(positions, time, bounds);
+        return temperaturesToColors(temps);
+    }, [positions, bounds, time, real]);
 
     const status = error
         ? `Error: ${error}`
@@ -166,9 +178,12 @@ export default function App() {
                 <div style={{ height: 10, borderRadius: 4,
                     background: "linear-gradient(to right,#2c3fb0,#2fb4d8,#f2e04a,#d7191c)" }} />
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-                    <span>cold</span><span>hot</span>
+                    <span>{real ? `${real.min.toFixed(0)} ${real.unit}` : "cold"}</span>
+                    <span>{real ? `${real.max.toFixed(0)} ${real.unit}` : "hot"}</span>
                 </div>
-                <span style={{ fontSize: 12, color: "#f2c94c" }}>Stand-in temperatures, not PINN output</span>
+                <span style={{ fontSize: 12, color: real ? "#7bd88f" : "#f2c94c" }}>
+          {real ? "Loaded predictions (temperatures.json)" : "Stand-in temperatures, not PINN output"}
+        </span>
                 <label>
                     Blade opacity{" "}
                     <input type="range" min="0.05" max="1" step="0.05" value={bladeOpacity}
