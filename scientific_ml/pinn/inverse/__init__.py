@@ -17,3 +17,15 @@ __all__ = [
     "InverseThermalParameters",
     "InversePINNModel",
 ]
+
+from scientific_ml.pinn.inverse.inverse_loss import (
+    compute_sensor_data_loss,
+    compute_inverse_combined_loss,
+    create_inverse_optimizer,
+)
+
+__all__ += [
+    "compute_sensor_data_loss",
+    "compute_inverse_combined_loss",
+    "create_inverse_optimizer",
+]
