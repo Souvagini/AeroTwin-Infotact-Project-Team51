@@ -9,9 +9,6 @@ from scientific_ml.pinn.initial_condition import (
 from scientific_ml.pinn.inverse.physics import (
     compute_inverse_pde_loss,
 )
-from scientific_ml.pinn.boundary_loss import (
-    compute_inverse_boundary_condition_loss,
-)
 from scientific_ml.pinn.combined_loss import (
     compute_combined_loss,
 )
@@ -107,6 +104,10 @@ def compute_inverse_combined_loss(
     coolant_coordinates, coolant_normals = boundary_data["coolant"]
     root_coordinates, _ = boundary_data["root"]
     tip_coordinates, tip_normals = boundary_data["tip"]
+
+    from scientific_ml.pinn.boundary_loss import (
+        compute_inverse_boundary_condition_loss,
+    )
 
     boundary_losses = compute_inverse_boundary_condition_loss(
         model=model,
