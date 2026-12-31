@@ -4,6 +4,7 @@ import { OrbitControls, useGLTF } from "@react-three/drei";
 import * as THREE from "three";
 import {
     T_END, getBounds, getTemperatures, temperaturesToColors, loadTemperatureFrames, frameAt,
+    loadSensors, sensorValueAt, tempToColor,
 } from "./temperature.js";
 
 // ---- 1. Read the collocation points -------------------------------------------------------
@@ -78,6 +79,23 @@ function CollocationPoints({ positions, colors, size }) {
     );
 }
 
+// ---- 3b. Sensor markers (leader's 8 mock sensors) ------------------------------------------
+// Sensor x,y,z are normalised 0..1. PROVISIONAL mapping: stretch each axis over the points' own
+// bounding box. Not verified against Manshoo's geometry (some markers land outside the blade).
+function Sensors({ data, bounds, time }) {
+    return data.sensors.map((s) => {
+        const pos = s.coord.map((c, k) => bounds.min[k] + c * (bounds.max[k] - bounds.min[k]));
+        const v = sensorValueAt(s, time);
+        const color = "#" + tempToColor((v - data.min) / (data.max - data.min)).getHexString();
+        return (
+            <mesh key={s.id} position={pos} renderOrder={2}>
+                <sphereGeometry args={[0.05, 20, 20]} />
+                <meshBasicMaterial color={color} />
+            </mesh>
+        );
+    });
+}
+
 // ---- 4. The page --------------------------------------------------------------------------
 export default function App() {
     const [positions, setPositions] = useState(null);
@@ -88,6 +106,8 @@ export default function App() {
     const [pointSize, setPointSize] = useState(0.03);
     const [time, setTime] = useState(0); // simulation time in seconds, 0 to T_END
     const [playing, setPlaying] = useState(false);
+    const [sensorData, setSensorData] = useState(null); // leader's 8 sensor predictions
+    const [showSensors, setShowSensors] = useState(true);
     const [real, setReal] = useState(null); // real predictions from public/temperatures.json, if present
 
     // Playback: while playing, move time forward by the real time that passed (1 s = 1 s).
@@ -116,6 +136,10 @@ export default function App() {
 
     useEffect(() => {
         loadPoints("/collocation_points.csv").then(setPositions).catch((e) => setError(e.message));
+    }, []);
+
+    useEffect(() => {
+        loadSensors("/temperature_predictions.csv").then(setSensorData).catch((e) => setError(e.message));
     }, []);
 
     // Once the points are loaded, look for real predictions (silently falls back to the stand-in).
@@ -148,6 +172,7 @@ export default function App() {
                 <directionalLight position={[-3, 2, -5]} intensity={1.5} />
                 <Suspense fallback={null}>{showBlade && <Blade opacity={bladeOpacity} />}</Suspense>
                 {showPoints && positions && <CollocationPoints positions={positions} colors={colors} size={pointSize} />}
+                {showSensors && sensorData && bounds && <Sensors data={sensorData} bounds={bounds} time={time} />}
                 <OrbitControls />
             </Canvas>
 
@@ -165,6 +190,11 @@ export default function App() {
                 <label>
                     <input type="checkbox" checked={showPoints} onChange={(e) => setShowPoints(e.target.checked)} /> Points
                 </label>
+                {sensorData && (
+                    <label>
+                        <input type="checkbox" checked={showSensors} onChange={(e) => setShowSensors(e.target.checked)} /> Sensors
+                    </label>
+                )}
                 <label>
                     Time: {time.toFixed(1)} s{" "}
                     <input type="range" min="0" max={T_END} step="0.1" value={time}
@@ -196,6 +226,26 @@ export default function App() {
                 </label>
                 <span data-testid="status">{status}</span>
             </div>
+            {sensorData && showSensors && (
+                <div style={{ position: "absolute", top: 12, right: 12, padding: "10px 14px",
+                    background: "rgba(20,20,24,0.85)", color: "#eee", borderRadius: 8,
+                    font: "13px system-ui, sans-serif", display: "grid", gap: 4, width: 230 }}>
+                    <strong>Sensors (predicted, K)</strong>
+                    {sensorData.sensors.map((sn) => {
+                        const v = sensorValueAt(sn, time);
+                        const c = "#" + tempToColor((v - sensorData.min) / (sensorData.max - sensorData.min)).getHexString();
+                        return (
+                            <div key={sn.id} style={{ display: "flex", justifyContent: "space-between" }}>
+                                <span><span style={{ color: c }}>●</span> {sn.id}</span><span>{v.toFixed(0)} K</span>
+                            </div>
+                        );
+                    })}
+                    <span style={{ fontSize: 11, color: "#f2c94c" }}>
+            Preliminary mock-data results. Sensor positions provisional, not mapped to the final
+            geometry. Time: 10 s = 1.0 (assumed).
+          </span>
+                </div>
+            )}
         </div>
     );
 }

@@ -115,3 +115,46 @@ export function frameAt(data, t) {
     for (let k = 0; k < out.length; k++) out[k] = frames[i][k] * (1 - w) + frames[i + 1][k] * w;
     return out;
 }
+
+// ---- SENSOR-LEVEL PREDICTIONS (leader's handoff) -----------------------------------------
+// public/temperature_predictions.csv: 8 mock sensors x 6 times (time_normalized 0..1).
+// Columns used: sensor_id, x, y, z (normalised 0..1), time_normalized, predicted_temperature_kelvin.
+// This is NOT a dense field, so it is drawn as 8 markers, never smeared over the whole blade.
+export async function loadSensors(url) {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const lines = (await res.text()).trim().split("\n");
+    const head = lines[0].split(",");
+    const col = (name) => {
+        const i = head.indexOf(name);
+        if (i < 0) throw new Error(`${url} is missing column '${name}'`);
+        return i;
+    };
+    const [iId, ix, iy, iz, iT, iP] = ["sensor_id", "x", "y", "z", "time_normalized",
+        "predicted_temperature_kelvin"].map(col);
+
+    const bySensor = new Map();
+    for (const line of lines.slice(1)) {
+        const c = line.split(",");
+        if (!bySensor.has(c[iId])) bySensor.set(c[iId], { id: c[iId], coord: [+c[ix], +c[iy], +c[iz]], rows: [] });
+        bySensor.get(c[iId]).rows.push([+c[iT], +c[iP]]);
+    }
+    const sensors = [...bySensor.values()];
+    sensors.forEach((s) => s.rows.sort((a, b) => a[0] - b[0]));
+    const all = sensors.flatMap((s) => s.rows.map((r) => r[1]));
+    return { sensors, min: Math.min(...all), max: Math.max(...all) };
+}
+
+// Predicted temperature (K) of one sensor at simulation time t seconds (T_END s = time_normalized 1).
+export function sensorValueAt(sensor, t) {
+    const tn = Math.min(1, Math.max(0, t / T_END));
+    const r = sensor.rows;
+    if (tn <= r[0][0]) return r[0][1];
+    for (let i = 0; i < r.length - 1; i++) {
+        if (tn <= r[i + 1][0]) {
+            const w = (tn - r[i][0]) / (r[i + 1][0] - r[i][0]);
+            return r[i][1] * (1 - w) + r[i + 1][1] * w;
+        }
+    }
+    return r[r.length - 1][1];
+}
