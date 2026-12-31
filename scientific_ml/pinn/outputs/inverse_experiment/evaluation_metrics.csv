@@ -1,0 +1,14 @@
+metric,value
+device,cpu
+reference_conductivity_W_per_mK,11.0
+estimated_conductivity_W_per_mK,7.204147815704346
+conductivity_absolute_error_W_per_mK,3.7958521842956543
+conductivity_relative_error_percent,34.50774712996049
+estimated_thermal_diffusivity_m2_per_s,2.0221318663971033e-06
+estimated_diffusivity_ratio,0.6549225449562073
+sensor_count,48
+sensor_mae_kelvin,108.56408161646011
+sensor_rmse_kelvin,132.34002260468
+mean_observed_temperature_kelvin,381.88354145351923
+mean_predicted_temperature_kelvin,487.4808044433594
+checkpoint,C:\Users\lenovo\AeroTwin-Week3\scientific_ml\pinn\outputs\inverse_experiment\best_inverse_model.pth
