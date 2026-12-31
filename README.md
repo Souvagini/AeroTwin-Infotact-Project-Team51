@@ -99,7 +99,7 @@ Extended the baseline temperature prediction model by developing a Physics-Infor
 |---|---|---|
 | Week 1 | Temperature Prediction using PyTorch | Completed |
 | Week 2 | PINN Development and Optimization | Implemented |
-| Week 3 | Inverse Problem Solving and Time-Series Analysis | Upcoming |
+| Week 3 | Inverse Problem Solving and Time-Series Analysis | In Progress |
 
 ## Technologies Used
 
@@ -114,4 +114,54 @@ Extended the baseline temperature prediction model by developing a Physics-Infor
 
 ## Development Status
 
-Week 1 baseline temperature prediction and Week 2 PINN development have been implemented. Further development will focus on inverse problem solving, time-series analysis, and improving the Scientific ML component for final project integration.
+Week 1 baseline temperature prediction and Week 2 PINN development have been implemented. Week 3 inverse PINN training, evaluation, and visualization have also been implemented. Time-series analysis, further model validation, and final project integration remain ongoing.
+
+## Week 3 - Inverse Problem Solving Using PINN
+
+Developed an inverse PINN framework to estimate thermal properties using sensor observations and physics-based constraints.
+
+### Implementation
+
+- Created an inverse PINN model and training package.
+- Implemented trainable thermal conductivity.
+- Implemented thermal diffusivity and diffusivity ratio calculations.
+- Integrated sensor observations with physics-based loss functions.
+- Added conductivity gradient monitoring and training history.
+- Implemented adaptive collocation point resampling.
+- Developed an inverse experiment training pipeline.
+- Implemented evaluation metrics and sensor prediction exports.
+- Generated training and evaluation visualizations.
+
+### Experimental Results
+
+| Metric | Result |
+|---|---:|
+| Initial Thermal Conductivity | 7.000000 W/(m*K) |
+| Reference Thermal Conductivity | 11.000000 W/(m*K) |
+| Estimated Thermal Conductivity | 7.204148 W/(m*K) |
+| Absolute Conductivity Error | 3.795852 W/(m*K) |
+| Relative Conductivity Error | 34.5077% |
+| Estimated Thermal Diffusivity | 2.02213e-6 m2/s |
+| Diffusivity Ratio | 0.654923 |
+| Sensor MAE | 108.564082 K |
+| Sensor RMSE | 132.340023 K |
+
+The reference conductivity is an illustrative experimental value, not a verified material measurement. The results demonstrate an operational experimental pipeline, but parameter estimation accuracy requires further investigation.
+
+### Training and Evaluation
+
+- Completed 300 training epochs.
+- Recorded conductivity gradients and gradient norms.
+- Implemented adaptive collocation sampling.
+- Saved the trained inverse model checkpoint and training history.
+- Generated evaluation metrics and sensor prediction results.
+
+### Generated Visualizations
+
+- `conductivity_vs_epoch.png`
+- `total_loss_vs_epoch.png`
+- `loss_components_vs_epoch.png`
+- `reference_vs_estimated_conductivity.png`
+- `predicted_vs_observed_temperatures.png`
+
+Experiment outputs are stored in `scientific_ml/pinn/outputs/inverse_experiment/`.
