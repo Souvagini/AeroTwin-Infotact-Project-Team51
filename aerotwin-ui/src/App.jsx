@@ -1,7 +1,9 @@
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Canvas } from "@react-three/fiber";
 import { OrbitControls, useGLTF } from "@react-three/drei";
 import * as THREE from "three";
+import gsap from "gsap";
+import Rotor, { HOME_CAMERA } from "./Rotor.jsx";
 import {
     T_END, getBounds, getTemperatures, temperaturesToColors, loadTemperatureFrames, frameAt,
     loadSensors, sensorValueAt, tempToColor,
@@ -34,10 +36,9 @@ async function loadPoints(url) {
 // ---- 2. The blade (loaded from the mesh file) ---------------------------------------------
 // Same mesh the points were generated inside, so the two always match.
 // Translucent, so we can see the points that sit inside it.
-function Blade({ opacity }) {
+function useBladeGeometry() {
     const gltf = useGLTF("/blade.glb");
-
-    const geometry = useMemo(() => {
+    return useMemo(() => {
         let found = null;
         gltf.scene.traverse((obj) => {
             if (obj.isMesh && !found) found = obj.geometry;
@@ -46,6 +47,10 @@ function Blade({ opacity }) {
         found.computeVertexNormals(); // so light shades the surface properly
         return found;
     }, [gltf]);
+}
+
+function Blade({ opacity }) {
+    const geometry = useBladeGeometry();
 
     return (
         <mesh geometry={geometry}>
@@ -64,12 +69,18 @@ function Blade({ opacity }) {
 
 // ---- 3. The collocation points ------------------------------------------------------------
 // <points> draws one dot per vertex. We give it the flat array from loadPoints().
-function CollocationPoints({ positions, colors, size }) {
+function CollocationPoints({ positions, colors, size, reveal = 1 }) {
+    const geom = useRef();
+    // reveal 0..1 shows only the first part of the list. The points are in random order, so
+    // growing it looks like the random points being generated.
+    useEffect(() => {
+        if (geom.current) geom.current.setDrawRange(0, Math.floor((positions.length / 3) * reveal));
+    }, [reveal, positions]);
     return (
         // renderOrder={1} + transparent: draw the points AFTER the translucent blade, so the blade
         // does not wash them out. Without this the points look dull behind the blade's surface.
         <points renderOrder={1}>
-            <bufferGeometry>
+            <bufferGeometry ref={geom}>
                 <bufferAttribute attach="attributes-position" args={[positions, 3]} />
                 {/* one colour per point = the heatmap; new array each time t changes */}
                 <bufferAttribute attach="attributes-color" args={[colors, 3]} />
@@ -82,6 +93,11 @@ function CollocationPoints({ positions, colors, size }) {
 // ---- 3b. Sensor markers (leader's 8 mock sensors) ------------------------------------------
 // Sensor x,y,z are normalised 0..1. PROVISIONAL mapping: stretch each axis over the points' own
 // bounding box. Not verified against Manshoo's geometry (some markers land outside the blade).
+function RotorView(props) {
+    const geometry = useBladeGeometry();
+    return <Rotor geometry={geometry} {...props} />;
+}
+
 function Sensors({ data, bounds, time }) {
     return data.sensors.map((s) => {
         const pos = s.coord.map((c, k) => bounds.min[k] + c * (bounds.max[k] - bounds.min[k]));
@@ -100,6 +116,9 @@ function Sensors({ data, bounds, time }) {
 export default function App() {
     const [positions, setPositions] = useState(null);
     const [error, setError] = useState(null);
+    const [view, setView] = useState("rotor"); // "rotor" = full wheel, "single" = one blade
+    const [selected, setSelected] = useState(null); // which blade of the rotor is chosen
+    const [reveal, setReveal] = useState(1); // 0..1, how much of the point list is shown
     const [showBlade, setShowBlade] = useState(true);
     const [showPoints, setShowPoints] = useState(true);
     const [bladeOpacity, setBladeOpacity] = useState(0.15);
@@ -158,6 +177,17 @@ export default function App() {
         return temperaturesToColors(temps);
     }, [positions, bounds, time, real]);
 
+    // Choosing a blade: wait for it to lift out, then let the random points appear (GSAP).
+    const pick = useCallback((k) => setSelected(k), []);
+    useEffect(() => {
+        if (selected == null) { setReveal(0); return; }
+        const o = { v: 0 };
+        setReveal(0);
+        const tween = gsap.to(o, { v: 1, duration: 1.6, delay: 0.9, ease: "power2.out",
+            onUpdate: () => setReveal(o.v) });
+        return () => tween.kill();
+    }, [selected]);
+
     const status = error
         ? `Error: ${error}`
         : positions
@@ -166,14 +196,29 @@ export default function App() {
 
     return (
         <div style={{ position: "relative", width: "100%", height: "100%" }}>
-            <Canvas camera={{ position: [0, 0, 5], fov: 45 }}>
-                <ambientLight intensity={0.6} />
-                <directionalLight position={[3, 4, 5]} intensity={2} />
+            <Canvas key={view} camera={{ position: view === "rotor" ? HOME_CAMERA.toArray() : [0, 0, 5], fov: 45 }}
+                    onPointerMissed={() => view === "rotor" && setSelected(null)}>
+                <ambientLight intensity={0.8} />
+                <directionalLight position={[3, 4, 5]} intensity={2.2} />
                 <directionalLight position={[-3, 2, -5]} intensity={1.5} />
-                <Suspense fallback={null}>{showBlade && <Blade opacity={bladeOpacity} />}</Suspense>
-                {showPoints && positions && <CollocationPoints positions={positions} colors={colors} size={pointSize} />}
-                {showSensors && sensorData && bounds && <Sensors data={sensorData} bounds={bounds} time={time} />}
-                <OrbitControls />
+                <directionalLight position={[0, -4, 6]} intensity={1} />
+                {view === "rotor" ? (
+                    <Suspense fallback={null}>
+                        <RotorView selected={selected} onSelect={pick} selectedOpacity={bladeOpacity}>
+                            {showPoints && positions && (
+                                <CollocationPoints positions={positions} colors={colors} size={pointSize} reveal={reveal} />
+                            )}
+                            {showSensors && sensorData && bounds && <Sensors data={sensorData} bounds={bounds} time={time} />}
+                        </RotorView>
+                    </Suspense>
+                ) : (
+                    <>
+                        <Suspense fallback={null}>{showBlade && <Blade opacity={bladeOpacity} />}</Suspense>
+                        {showPoints && positions && <CollocationPoints positions={positions} colors={colors} size={pointSize} />}
+                        {showSensors && sensorData && bounds && <Sensors data={sensorData} bounds={bounds} time={time} />}
+                    </>
+                )}
+                <OrbitControls makeDefault />
             </Canvas>
 
             <div
@@ -184,6 +229,18 @@ export default function App() {
                 }}
             >
                 <strong>AeroTwin: heat over time</strong>
+                <div style={{ display: "flex", gap: 6 }}>
+                    <button onClick={() => { setView("rotor"); setSelected(null); }} disabled={view === "rotor"}>Rotor</button>
+                    <button onClick={() => { setView("single"); setSelected(null); }} disabled={view === "single"}>Single blade</button>
+                </div>
+                {view === "rotor" && (
+                    <span style={{ fontSize: 12 }}>
+            {selected == null ? "Click a blade to inspect it" : `Blade ${selected + 1} of 16`}
+                        {selected != null && (
+                            <button style={{ marginLeft: 8 }} onClick={() => setSelected(null)}>Back (Esc)</button>
+                        )}
+          </span>
+                )}
                 <label>
                     <input type="checkbox" checked={showBlade} onChange={(e) => setShowBlade(e.target.checked)} /> Blade
                 </label>
@@ -226,7 +283,7 @@ export default function App() {
                 </label>
                 <span data-testid="status">{status}</span>
             </div>
-            {sensorData && showSensors && (
+            {sensorData && showSensors && (view === "single" || selected != null) && (
                 <div style={{ position: "absolute", top: 12, right: 12, padding: "10px 14px",
                     background: "rgba(20,20,24,0.85)", color: "#eee", borderRadius: 8,
                     font: "13px system-ui, sans-serif", display: "grid", gap: 4, width: 230 }}>
