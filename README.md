@@ -165,3 +165,19 @@ The reference conductivity is an illustrative experimental value, not a verified
 - `predicted_vs_observed_temperatures.png`
 
 Experiment outputs are stored in `scientific_ml/pinn/outputs/inverse_experiment/`.
+
+### Week 3 - Day 6: Validation and Stability Analysis
+
+- Analyzed inverse PINN training convergence over 300 epochs.
+- Recorded loss reduction, conductivity updates, gradient norms and learning-rate behavior.
+- Evaluated estimated thermal conductivity against the configured reference.
+- Generated stability summary JSON and CSV files.
+- Exported 48 sensor-coordinate temperature predictions for dashboard integration.
+- Generated conductivity, loss-convergence and gradient-stability plots.
+- Executed the complete automated test suite: 120 tests passed.
+
+**Validation results:** Total loss reduction was 93.20%. Estimated conductivity was 7.204148 W/(m·K), with a relative error of 34.51%. Sensor MAE was 108.56 K and RMSE was 132.34 K.
+
+These results are preliminary. The synthetic benchmark is not a verified exact solution of the implemented PDE, so successful physical parameter recovery has not yet been established.
+
+Day 6 outputs are stored in `scientific_ml/pinn/outputs/day6_inverse_validation/`.
